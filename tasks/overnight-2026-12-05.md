@@ -34,3 +34,4 @@ Decision: long jobs (T6,T7,T12,T18,T19) go through nightq (~/Projects/nightq; ta
 1. Library-run backup tree goes OUTSIDE .cache and repo: `M:\_ch_sync_backups\<run_id>`; run refuses to start if backup root is inside .cache.
 2. Every subagent: no rm/clean of any dir except temp dirs it created itself; never touch backup roots or library folders.
 3. Before the full-library apply: restore_backup.py round trip verified on 3 real song folders (copies), recorded in the report.
+- 17:56 T17 committed (448 tests). restore round-trip on 3 real folders (copies): byte-identical True, real untouched True (Clocks, Viva la Vida, Evanescence). Started nightq queue manually early: `nightq run --until 23:00` (c194 synth -> 5606 refetch -> 1331 eval). Next: when eval done -> T8 Opus calibrate; T13 labels; T14/T15; then dry run T18.

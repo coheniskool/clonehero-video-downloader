@@ -7,6 +7,6 @@
 - [x] T12 tool done; job 1205-5606 queued          - [ ] T13 label 150 titles
 - [~] T7 tool committed; full run not yet queued            - [ ] T8 calibrate (Opus)
 - [ ] T14 eval screen                     - [ ] T15 tune screen (Opus)
-- [x] T16 CH-VideoScript integration      - [ ] T17 run_library.py
+- [x] T16 CH-VideoScript integration      - [x] T17 run_library.py
 - [ ] T18 dry run (nightq)                - [ ] T19 apply run (nightq)
 - [ ] T20 morning report
