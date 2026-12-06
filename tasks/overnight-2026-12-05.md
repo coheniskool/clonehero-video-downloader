@@ -26,3 +26,4 @@ Skip `[dupN]`, `_needs_review`, `_duplicates_review`.
 
 ## 2026-12-05 ~17:50 — Aaron: "this work should be in the overnight queue"
 Decision: long jobs (T6,T7,T12,T18,T19) go through nightq (~/Projects/nightq; task scheduled daily 23:17, until 06:45). Dev + unit tests run directly. Step 2 done: SPEC-video-sync.md (Opus, 20 tasks), plan-video-sync.md, todo-video-sync.md. Step 3 in progress: next = dispatch parallel Sonnet tasks T2,T3,T4,T5,T6,T9,T10,T12 (non-overlapping files).
+- 2026-12-05 ~18:10 committed T2,T3,T9,T10 (reviewed: tests green). Waiting on T4/T5 agent (a96a...), T6/T12 agent (a58c...). Next: T11 (fpcalc tier3) after T3, T13 label, then nightq jobs.
