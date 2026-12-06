@@ -29,3 +29,8 @@ Decision: long jobs (T6,T7,T12,T18,T19) go through nightq (~/Projects/nightq; ta
 - 2026-12-05 ~18:10 committed T2,T3,T9,T10 (reviewed: tests green). Waiting on T4/T5 agent (a96a...), T6/T12 agent (a58c...). Next: T11 (fpcalc tier3) after T3, T13 label, then nightq jobs.
 - ~18:25 T6,T12,T11 committed. nightq jobs queued: 1205-c194 (T6 synth), 1205-5606 (T12 refetch; scan has 249 URL folders not 626). T11 added silence-masking beyond B3 (flag in report). Waiting on T4/T5 agent a96a29570655336dc.
 - ~19:00 T7 tool, T16 committed (438 tests). INCIDENT: a Sonnet agent ran rm -rf .cache (lost library_scan/synth/audit wavs; regenerated scan; synth rebuilds via nightq 1205-c194). Fixed: conftest isolates budget/cache from tests. Next: T17 run_library.py, queue T7 full run, T13 labels after refetch, T8/T15 Opus tuning.
+
+## Supervisor rules (2026-12-05, from the Opus supervisor session)
+1. Library-run backup tree goes OUTSIDE .cache and repo: `M:\_ch_sync_backups\<run_id>`; run refuses to start if backup root is inside .cache.
+2. Every subagent: no rm/clean of any dir except temp dirs it created itself; never touch backup roots or library folders.
+3. Before the full-library apply: restore_backup.py round trip verified on 3 real song folders (copies), recorded in the report.
