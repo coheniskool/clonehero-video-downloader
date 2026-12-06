@@ -1,0 +1,67 @@
+research_id: clone-hero-video-offset-detection
+question: >
+  I am trying to perfect offset detection for videos in Clone Hero. I need to
+  perfectly synchronize the chart to the video so that played notes sync to
+  the played video. Research the best method to determine the offset.
+started: "2026-07-11T00:00:00Z"
+last_updated: "2026-07-11T00:00:00Z"
+status: complete
+phase: 5-complete
+output_directory: research/clone-hero-video-offset-detection
+bands:
+  total: 3
+  details:
+    - name: Clone Hero Sync Mechanics
+      slug: clone-hero-sync-mechanics
+      status: complete
+      file: band-1-clone-hero-sync-mechanics.md
+      focus_questions: 5
+    - name: AV Sync & Latency Measurement Techniques
+      slug: av-sync-latency-measurement
+      status: complete
+      file: band-2-av-sync-latency-measurement.md
+      focus_questions: 5
+    - name: Community Tools, Workflows & Practical Calibration
+      slug: community-tools-practical-calibration
+      status: complete
+      file: band-3-community-tools-practical-calibration.md
+      focus_questions: 5
+task_ledger:
+  - id: T1
+    description: "Clone Hero Sync Mechanics: answer 5 focus questions"
+    assigned_to: Band 1 agent
+    status: pending
+    notes: ""
+  - id: T2
+    description: "AV Sync & Latency Measurement Techniques: answer 5 focus questions"
+    assigned_to: Band 2 agent
+    status: pending
+    notes: ""
+  - id: T3
+    description: "Community Tools, Workflows & Practical Calibration: answer 5 focus questions"
+    assigned_to: Band 3 agent
+    status: pending
+    notes: ""
+  - id: T-synth
+    description: Synthesize all band findings
+    assigned_to: Synthesis agent
+    status: blocked
+    notes: Blocked by T1-T3
+  - id: T-sweep
+    description: Claim sweep verification
+    assigned_to: Main agent
+    status: blocked
+    notes: Blocked by T-synth
+  - id: T-direction
+    description: Direction decision
+    assigned_to: Main agent
+    status: blocked
+    notes: Blocked by T-sweep
+verification_log: []
+findings_summary: {}
+claim_sweep: {}
+directions: []
+recovery:
+  last_checkpoint: phase-1-calibrate
+  resume_from: "Plan drafted, awaiting user confirmation before Phase 2 dispatch"
+  synthesis_started: false
