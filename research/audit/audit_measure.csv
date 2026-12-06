@@ -1,0 +1,21 @@
+folder,existing_ms,computed_ms,delta_ms,confidence_ratio,status,song_length_ms,song_audio_ms,video_ms,video_has_audio,vfr,meta_title,meta_url,meta_confidence,wall_s,note
+Aerosmith - Toys in the Attic,3805,,,,no_audio,191726,191733,181683,False,False,,,,0.7,silent video
+Bad Religion - Sorrow,4875,,,,no_audio,206000,206000,201234,False,False,,,,0.2,silent video
+Big Kenny - One More Time,3091,,,,no_audio,182778,188575,186978,False,False,,,,0.3,silent video
+Color Theory - We're Not Getting Any Younger,-19648,-152592,-132944,2.94,ok,263283,263550,258233,True,False,,https://www.youtube.com/watch?v=NiUkIcpFiXE,55,5.8,
+Evanescence - Who Will You Follow,-2000,-2000,0,17.51,ok,239713,239688,239607,True,False,,,,7.7,
+Free Spirit - Pale Sister of Light (RB3 version),-4096,2032,6128,3.81,ok,216000,216000,238233,True,False,,https://www.youtube.com/watch?v=VKALCysrBsM,55,9.9,
+Guns N' Roses - Welcome To The Jungle (Live),-3000,-2880,120,6.23,ok,295150,295157,292160,True,False,,,,6.9,
+"Korn - A.D.I.D.A.S., Good God (Live At Family Values 1999)",-1666,-1520,146,11.09,ok,358743,358750,357239,True,False,,,,6.9,
+Lupe Fiasco - The Show Goes On,8800,8768,-32,10.96,ok,241784,241790,256720,True,False,,,,2.7,
+Metallica - To Live Is To Die_Master Of Puppets (Live at Seattle '89),-1000,0,1000,9.9,ok,664902,664909,660093,True,False,,,,8.7,
+Metallica - Welcome Home (Sanitarium) (Live _ Seattle '89),-4400,-4320,80,7.16,ok,395949,395955,389320,True,False,,,,8.5,
+Papa Roach - Still Swingin,250,304,54,20.4,ok,205363,205370,202967,True,False,,,,37.6,
+Pink Floyd - Corporal Clegg,-4300,-4336,-36,18.79,ok,181558,181564,177145,True,False,,,,9.2,
+Red Hot Chili Peppers - Let 'Em Cry,-2000,-2000,0,18.26,ok,265209,265216,263198,True,False,,,,10.9,
+Shawn Colvin - Sunny Came Home,-8500,,,,no_audio,266970,266977,225625,False,False,,,,0.4,silent video
+Sum 41 - We're All To Blame,5100,5168,68,15.46,ok,220946,220953,234367,True,False,,,,12.3,
+Taylor Swift - I Knew You Were Trouble,120500,120192,-308,20.81,ok,222054,222073,357448,True,False,,,,16.4,
+The Strokes - Ode To The Mets,-1800,-1856,-56,12.63,ok,353745,353752,408813,True,False,,,,4.1,
+Vampire Weekend - Sunflower (feat. Steve Lacy),-1900,-1824,76,27.41,ok,139671,139678,145750,True,False,,,,1.7,
+blink-182 - Kings of the Weekend,3666,,,,no_audio,180322,180329,176643,False,False,,,,0.2,silent video
