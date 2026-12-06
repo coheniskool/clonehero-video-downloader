@@ -1,0 +1,12 @@
+# Todo: video sync v2 (see plan-video-sync.md and SPEC-video-sync.md)
+- [x] T1 Spec
+- [ ] T2 backup_tools + restore_backup   - [ ] T3 run_cache + DownloadBudget
+- [ ] T4 offset_v2                        - [ ] T5 offset_envelope (method B)
+- [ ] T6 synthetic corpus (nightq)        - [ ] T9 sync_policy.decide_write
+- [ ] T10 video_screen tiers 1-2          - [ ] T11 video_screen tier 3 (fpcalc)
+- [ ] T12 meta_refetch (nightq)           - [ ] T13 label 150 titles
+- [ ] T7 eval offsets (nightq)            - [ ] T8 calibrate (Opus)
+- [ ] T14 eval screen                     - [ ] T15 tune screen (Opus)
+- [ ] T16 CH-VideoScript integration      - [ ] T17 run_library.py
+- [ ] T18 dry run (nightq)                - [ ] T19 apply run (nightq)
+- [ ] T20 morning report

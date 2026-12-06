@@ -13,7 +13,7 @@ Skip `[dupN]`, `_needs_review`, `_duplicates_review`.
 ## Log
 - [x] Step 0: prior-work check (no other branches; nothing in F:/M:/temp relevant); branch created; housekeeping commit 3008601.
 - Env finding: default python numpy 2.5.1 => 2 sign tests fail ("error"). In .venv: 265 pass.
-- [ ] Step 1 audit  (in progress)
+- [x] Step 1 audit: AUDIT-video-sync.md committed
 - [ ] Step 2 spec/plan
 - [ ] Step 3 build
 - [ ] Step 4 cross-check
@@ -23,3 +23,6 @@ Skip `[dupN]`, `_needs_review`, `_duplicates_review`.
 ## Status @ audit stage
 - Running in background: `tools/audit_measure.py` (Sonnet agent a2cbe0e32db5f057e) -> research/audit/audit_measure*.{csv,md}; `tools/library_scan.py` -> .cache/library_scan.json (inventory of videos/durations).
 - Code-read findings so far: find_offset_between_files uses MFCC xcorr, hop 128 @8kHz => 16ms quantization; correlates only first ~32s (2000 frames) of the video against song; no sub-frame refinement; no multi-window consensus; existing-video offsets are never recomputed (apply_audio_offset only after fresh download); new offset overwrites existing ini value unconditionally; search = ytsearch3 flat, ranks by title SequenceMatcher only, ignores channel/duration/description (yt-dlp flat results DO include channel, duration, verified flag, description snippet); only 626/946 existing videos have URL in video_meta.json, none store title.
+
+## 2026-12-05 ~17:50 — Aaron: "this work should be in the overnight queue"
+Decision: long jobs (T6,T7,T12,T18,T19) go through nightq (~/Projects/nightq; task scheduled daily 23:17, until 06:45). Dev + unit tests run directly. Step 2 done: SPEC-video-sync.md (Opus, 20 tasks), plan-video-sync.md, todo-video-sync.md. Step 3 in progress: next = dispatch parallel Sonnet tasks T2,T3,T4,T5,T6,T9,T10,T12 (non-overlapping files).
