@@ -46,3 +46,7 @@ Decision: long jobs (T6,T7,T12,T18,T19) go through nightq (~/Projects/nightq; ta
 - Deadline ~05:00: if the bar is not met, NO offsets are written to the library. Run dry-run only; report offset as BLOCKED with numbers. Screen/metadata work may still apply if its own eval (T14) holds up.
 - 23:50 T13 labels (150) done, T14 baseline: hard-reject precision 93.8% (target 95), false-reject on right 8.8% (target <=2), recall wrong 80.6%. T15 Opus tuning dispatched (tune even row_ids, report odd). T8 Opus still running (a592dde63203d1af6).
 - 00:05 T15 committed: held-out precision 97.6%, false-reject on right 3.4% (1/29, likely 'FC' in channel 'Seattle Sounders FC'; target 2% missed by one row), wrong-rejected 87%, wrong passing 6/46 (fingerprint check backs up new downloads). Screen to be applied only as report/ranking + fingerprint-backed downloads. SPEC T15 section is in working tree (commit with T8).
+
+## Screen policy (supervisor, 2026-12-05 ~00:10)
+- Tuned screen MAY gate tonight's new downloads (<=50). It may NOT remove/replace/move any existing video; for existing videos it only writes a flag list (song, video title/channel, reason) in the report.
+- Held-out numbers (precision 97.6%, false-reject 3.4% n=29) are as measured BEFORE any 'fc' fix. I did not fix standalone 'fc' (no untested change).
