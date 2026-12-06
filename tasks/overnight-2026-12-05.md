@@ -44,3 +44,4 @@ Decision: long jobs (T6,T7,T12,T18,T19) go through nightq (~/Projects/nightq; ta
 - Held-out synthetic (clean/codec/level/bandpass classes): >=90% of ACCEPTED offsets within +-50 ms; accept rate usable (>=60% of those positives); 0 negatives accepted.
 - Real songs: on accepted cases, method A agrees with the independent envelope cross-check (B, <=30 ms) on most (>=80%) of them; accepted count must be non-trivial (a 0% accept rate is NOT a pass).
 - Deadline ~05:00: if the bar is not met, NO offsets are written to the library. Run dry-run only; report offset as BLOCKED with numbers. Screen/metadata work may still apply if its own eval (T14) holds up.
+- 23:50 T13 labels (150) done, T14 baseline: hard-reject precision 93.8% (target 95), false-reject on right 8.8% (target <=2), recall wrong 80.6%. T15 Opus tuning dispatched (tune even row_ids, report odd). T8 Opus still running (a592dde63203d1af6).
