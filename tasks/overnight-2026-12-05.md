@@ -38,3 +38,9 @@ Decision: long jobs (T6,T7,T12,T18,T19) go through nightq (~/Projects/nightq; ta
 - T13/T14 tools committed; nightq job chv-t13-screen-harvest queued after refetch. Wait for queue (bvtsj025q) notification.
 - Wake mechanism: background `nightq run` task (bvtsj025q) + Monitor until-loop on `nightq list` for jobs 1205-c194/5606/1331/3d44 (re-arm at 30m expiry). On resume: check nightq list, then T8 Opus calibration, T13 labelling, T14/T15, T18 dry run, T19 apply (only after reviewing diff + round trip already verified), T20 report.
 - 23:30 nightq jobs all DONE (synth, refetch 249, eval, harvest). Eval: method A ok on 0/580 synth positives (accept@0.70 only 22), p95 errors huge => needs T8 Opus calibration/diagnosis. CronCreate fallback */37 set. Next: T8 (Opus), T13 blind labelling (screen_candidates.csv), T14, T15, T18, T19, T20.
+
+## ACCEPTANCE BAR for writing offsets (written 2026-12-05 ~23:40, BEFORE the T8 result; from supervisor)
+- Tune on one synthetic split, report on a held-out split (split by SONG, e.g. tune = songs with even index in truth.csv, held-out = odd). Do not tune on held-out.
+- Held-out synthetic (clean/codec/level/bandpass classes): >=90% of ACCEPTED offsets within +-50 ms; accept rate usable (>=60% of those positives); 0 negatives accepted.
+- Real songs: on accepted cases, method A agrees with the independent envelope cross-check (B, <=30 ms) on most (>=80%) of them; accepted count must be non-trivial (a 0% accept rate is NOT a pass).
+- Deadline ~05:00: if the bar is not met, NO offsets are written to the library. Run dry-run only; report offset as BLOCKED with numbers. Screen/metadata work may still apply if its own eval (T14) holds up.
