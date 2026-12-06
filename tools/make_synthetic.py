@@ -6,8 +6,18 @@ Reads real songs (read-only) from the library via .cache/library_scan.json and w
 Offset convention: offset_ms > 0 means the video's audio is the song DELAYED by that much (an intro was
 prepended); offset_ms < 0 means the video starts that far INTO the song. So "intro +4321" => offset +4321.
 
+Source audio is the full Clone Hero mix: song.ogg plus its sibling stems (guitar, rhythm, drums_N, vocals,
+keys, bass ...), summed exactly as offset_v2.reference_stems/decode_reference do. (T8 fix: until v2.1 only song.ogg
+was used, which in a multitrack chart is the backing stem alone, often digital silence for most of the song, so
+many "videos" were silent or near-silent.)
+Because only the first --max-dur seconds are used, the matching reference (that same clipped mix) is written to
+refs/<id>.flac and is what truth.csv names as ref_song; otherwise the reference would be minutes longer than the
+"video", which no real video is (T8 fix: song_dur-based lag bounds and window placement assume the video holds the
+whole song).
+
 Resumable (existing outputs are skipped), deterministic (seeded; per-variant RNG derived from seed + name).
 Usage: python tools/make_synthetic.py [--songs 20] [--out .cache/synth] [--seed 1234] [--max-dur 120]
+       [--selection PATH]  (reuse an existing selection.json)
 """
 import argparse, csv, json, os, subprocess, sys, zlib
 from pathlib import Path
@@ -15,6 +25,8 @@ import numpy as np
 
 SR = 44100
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+import offset_v2  # noqa: E402  (reference_stems: which files make up the mix)
 OFFSETS = [-5000, -1234, -37, 0, 13, 250, 4321, 30000, 95000]
 DEGRADES = ["aac96", "opus64", "bandpass", "gain-10", "noise10", "overlay-12"]
 KIND = {"aac96": "codec", "opus64": "codec", "bandpass": "bandpass", "gain-10": "level",
@@ -38,6 +50,31 @@ def decode(path, max_dur=None):
     if r.returncode != 0 or not r.stdout:
         raise RuntimeError(f"decode failed: {path}: {r.stderr[-200:]!r}")
     return np.frombuffer(r.stdout, dtype="<f4").reshape(-1, 2).copy()
+
+
+def decode_mix(path, max_dur=None):
+    """Sum of the song's stems (offset_v2.reference_stems), scaled down only if the sum would clip."""
+    parts = [decode(p, max_dur) for p in offset_v2.reference_stems(path)]
+    n = max(len(x) for x in parts)
+    mix = np.zeros((n, 2), np.float32)
+    for x in parts:
+        mix[: len(x)] += x
+    peak = float(np.abs(mix).max()) if n else 0.0
+    return mix / np.float32(peak) if peak > 1.0 else mix
+
+
+def write_ref(x, path):
+    """Lossless 24-bit FLAC of the (clipped) reference mix."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = Path(str(path) + ".part")
+    cmd = ["ffmpeg", "-v", "error", "-y", "-f", "f32le", "-ar", str(SR), "-ac", "2", "-i", "-",
+           "-c:a", "flac", "-sample_fmt", "s32", "-f", "flac", str(tmp)]
+    r = subprocess.run(cmd, input=np.clip(x, -1, 1).astype("<f4").tobytes(), capture_output=True)
+    if r.returncode != 0:
+        tmp.unlink(missing_ok=True)
+        raise RuntimeError(f"ref encode failed: {r.stderr[-300:]!r}")
+    os.replace(tmp, path)
 
 
 def pink_noise(n, rng):
@@ -223,11 +260,16 @@ def select_songs(pool, n, seed, out_dir):
     return chosen
 
 
-def build_corpus(songs, pool, out_dir, seed=1234, max_dur=120, neg_pairs=200, offsets=OFFSETS, degrades=DEGRADES):
+def build_corpus(songs, pool, out_dir, seed=1234, max_dur=120, neg_pairs=200, offsets=OFFSETS, degrades=DEGRADES,
+                 shard=None):
+    """shard=(k, n): only build songs with index % n == k (parallel runs); a final unsharded run then
+    skips every existing file and writes the complete truth."""
     out_dir = Path(out_dir)
     (out_dir / "videos").mkdir(parents=True, exist_ok=True)
-    tail_cache = out_dir / "tails.json"
-    tails = json.loads(tail_cache.read_text()) if tail_cache.exists() else {}
+    tail_cache = out_dir / ("tails.json" if shard is None else f"tails.shard{shard[0]}.json")
+    tails = {}
+    for tc in sorted(out_dir.glob("tails*.json")):
+        tails.update(json.loads(tc.read_text()))
     rows, neg_rows, made, skipped = [], [], 0, 0
     cache = {}
 
@@ -235,10 +277,23 @@ def build_corpus(songs, pool, out_dir, seed=1234, max_dur=120, neg_pairs=200, of
         if i not in cache:
             if len(cache) > 3:
                 cache.clear()
-            cache[i] = decode(songs[i]["path"], max_dur)
+            cache[i] = decode_mix(songs[i]["path"], max_dur)
         return cache[i]
 
+    refs = {}
+    def mine(i):
+        return shard is None or i % shard[1] == shard[0]
+
+    for i, s in enumerate(songs):   # reference = exactly the audio the positives were cut from
+        rp = out_dir / "refs" / f"{s['id']}.flac"
+        if not rp.exists() and mine(i):
+            write_ref(audio(i), rp)
+        if rp.exists():
+            refs[i] = str(rp)
+
     for sp in plan_variants(songs, seed, offsets, degrades):
+        if not mine(sp["si"]):
+            continue
         rel = f"videos/{sp['name']}.{ext_for(sp['deg'])}"
         path = out_dir / rel
         if path.exists():
@@ -256,6 +311,8 @@ def build_corpus(songs, pool, out_dir, seed=1234, max_dur=120, neg_pairs=200, of
     if len(pool) > 1 and songs:
         per_b = max(1, -(-neg_pairs // len(songs)))
         for bi, b in enumerate(songs):
+            if not mine(bi):
+                continue
             rel = f"videos/neg__{b['id']}.mp4"
             if (out_dir / rel).exists():
                 skipped += 1
@@ -269,6 +326,8 @@ def build_corpus(songs, pool, out_dir, seed=1234, max_dur=120, neg_pairs=200, of
             for j in prng.permutation(len(cands))[:per_b]:
                 neg_rows.append((rel, cands[j], b))
     tail_cache.write_text(json.dumps(tails), encoding="utf-8")
+    for i, s in refs.items():
+        songs[i]["ref"] = s
     return rows, neg_rows, tails, made, skipped
 
 
@@ -281,7 +340,7 @@ def write_truth(out_dir, songs, rows, neg_rows, tails, seed):
             flag = {"edit": "edit_suspected", "drift": "drift_suspected"}.get(sp["deg"], "")
             w.writerow(dict(file=rel, kind=sp["kind"], offset_ms=sp["off"], degrade=sp["deg"],
                             intro=sp["intro"] if sp["off"] > 0 else "", tail_trunc_s=tails.get(sp["name"], ""),
-                            ref_song=s["path"], ref_class=s.get("cls", ""), other_song=o["path"],
+                            ref_song=s.get("ref", s["path"]), ref_class=s.get("cls", ""), other_song=o["path"],
                             expect_match=1, expect_flag=flag, seed=seed))
         for rel, a, b in neg_rows:
             w.writerow(dict(file=rel, kind="negative", ref_song=a["path"], other_song=b["path"],
@@ -297,14 +356,23 @@ def main(argv=None):
     ap.add_argument("--seed", type=int, default=1234)
     ap.add_argument("--max-dur", type=float, default=120.0, help="seconds of each song used (keeps files small)")
     ap.add_argument("--neg-pairs", type=int, default=200)
+    ap.add_argument("--shard", help="k/n: build only songs with index %% n == k (run n in parallel, "
+                    "then once without --shard to write truth.csv)")
+    ap.add_argument("--selection", help="copy this selection.json (same songs as an earlier corpus)")
     a = ap.parse_args(argv)
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
+    if a.selection and not (out / "selection.json").exists():
+        (out / "selection.json").write_text(Path(a.selection).read_text(encoding="utf-8"), encoding="utf-8")
     pool = load_pool(a.scan)
     log(f"pool={len(pool)} songs with audio+ogg/mp3")
     songs = select_songs(pool, a.songs, a.seed, out)
     log("selected: " + ", ".join(f"{s['id']}({s['cls']})" for s in songs))
-    rows, neg, tails, made, skipped = build_corpus(songs, pool, out, a.seed, a.max_dur, a.neg_pairs)
+    shard = tuple(int(x) for x in a.shard.split("/")) if a.shard else None
+    rows, neg, tails, made, skipped = build_corpus(songs, pool, out, a.seed, a.max_dur, a.neg_pairs, shard=shard)
+    if shard:
+        log(f"shard {a.shard}: made={made} skipped_existing={skipped} (truth.csv not written)")
+        return
     n = write_truth(out, songs, rows, neg, tails, a.seed)
     log(f"made={made} skipped_existing={skipped} truth_rows={n} -> {out / 'truth.csv'}")
 

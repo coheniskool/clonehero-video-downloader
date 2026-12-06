@@ -174,3 +174,38 @@ def test_file_api_silent_video_and_missing_reference(tmp_path, song):
     assert o2.compute_offset_v2(tmp_path / 'song.wav', vid)['status'] == 'silent_video'
     assert o2.compute_offset_v2(None, vid)['status'] == 'no_reference_audio'
     assert o2.compute_offset_v2(tmp_path / 'song.wav', tmp_path / 'nope.mp4')['status'] in ('error', 'silent_video')
+
+
+def test_reference_stems_mix_all_instrument_stems(tmp_path):
+    """T8: in a multitrack chart song.ogg is only the backing stem; the reference is the sum of stems."""
+    for n in ('song.ogg', 'guitar.ogg', 'drums_1.ogg', 'drums_2.ogg', 'vocals.ogg', 'crowd.ogg',
+              'preview.ogg', 'notes.mid'):
+        (tmp_path / n).write_bytes(b'')
+    names = [p.name for p in o2.reference_stems(tmp_path / 'song.ogg')]
+    assert names[0] == 'song.ogg'
+    assert set(names) == {'song.ogg', 'guitar.ogg', 'drums_1.ogg', 'drums_2.ogg', 'vocals.ogg'}
+    solo = tmp_path / 'ref.flac'
+    assert o2.reference_stems(solo) == [solo]
+
+
+@pytest.mark.skipif(shutil.which('ffmpeg') is None, reason="ffmpeg missing")
+def test_file_api_uses_stem_mix(tmp_path, song):
+    """Backing stem silent except the first seconds, instruments carry the music: the mix must match."""
+    s = song[: SR * 60]
+    backing = s.copy()
+    backing[SR * 5:] = 0
+    inst = s.copy()
+    inst[:SR * 5] = 0
+    _write_wav(tmp_path / 'song.wav', backing)
+    _write_wav(tmp_path / 'guitar.wav', inst)
+    _write_wav(tmp_path / 'vid.wav', make_video(s, 2500))
+    r = o2.compute_offset_v2(tmp_path / 'song.wav', tmp_path / 'vid.wav')
+    assert abs(r['offset_ms'] - 2500) <= TOL_MS and r['status'] == 'ok'
+
+
+def test_video_shorter_than_song_offset_found(song):
+    """T8: a video holding only the first half of the song (truncated upload) still yields the right lag
+    (windows are placed where they can land inside the video); it need not be auto-accepted."""
+    v = make_video(song, 1200)[: SR * 50]
+    r = o2.estimate_offset(song, v)
+    assert abs(r['offset_ms'] - 1200) <= TOL_MS

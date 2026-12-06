@@ -10,6 +10,7 @@ Nothing is ever written next to the song; audio is piped from ffmpeg.
 """
 import json
 import math
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -19,13 +20,14 @@ from scipy.signal import fftconvolve
 
 # ---------------------------------------------------------------- constants
 # All tunables live here (T8 recalibrates the [cal] ones from measured data).
-ALGO_VERSION = "v2.0"
+ALGO_VERSION = "v2.1"
 SR = 16000                       # A1 decode rate
 HOP = 64                         # A2 -> 4 ms frames at 16 kHz
 FRAME_S = HOP / SR
 N_FFT = 1024
 N_MELS = 64
 ONSET_MAX_SIZE = 3
+ONSET_AGG = np.mean              # T8: was np.median -> envelope exactly 0 on most frames (sparse spikes)
 NORM_MA_S = 0.5                  # A2 moving-average subtraction
 NORM_CLIP = 6.0
 WINDOW_S = 20.0                  # A3
@@ -47,6 +49,7 @@ EDIT_DIFF_S = 0.25
 DRIFT_SLOPE_MS_PER_S = 0.25
 DRIFT_NEAR_S = 0.5
 STRONG_RHO = 0.25                # window counts as "strong" for edit/drift checks
+STRONG_MARGIN = 0.05             # [cal T8] ... and its peak must dominate (rho - rho2)
 G_RHO0, G_RHO_RANGE = 0.10, 0.30  # A6 [cal]
 H_MARGIN_RANGE = 0.15
 CONF_ACCEPT = 0.70               # [cal]
@@ -58,6 +61,7 @@ SANITY_VIDEO_TAIL_MS = 20000.0
 SANITY_SLACK_MS = 30000.0
 
 AUDIO_EXTS = ('.ogg', '.opus', '.mp3', '.wav')
+STEM_RE = re.compile(r'^(song|guitar|rhythm|bass|keys|vocals(_\d+)?|drums(_\d+)?|harmonies)$', re.I)
 
 
 # ---------------------------------------------------------------- features
@@ -80,7 +84,7 @@ def onset_envelope(y, sr=SR):
     y = np.asarray(y, dtype=np.float32)
     env = librosa.onset.onset_strength(
         y=y, sr=sr, n_fft=N_FFT, hop_length=int(round(sr * FRAME_S)), n_mels=N_MELS,
-        lag=1, max_size=ONSET_MAX_SIZE, aggregate=np.median).astype(np.float64)
+        lag=1, max_size=ONSET_MAX_SIZE, aggregate=ONSET_AGG).astype(np.float64)
     env = env - _moving_average(env, round(NORM_MA_S / FRAME_S))
     sd = env.std()
     if sd > 1e-12:
@@ -160,11 +164,10 @@ def _cluster(lags_s, tol=CLUSTER_TOL_S):
 def _search(song_env, video_env, wins, lag_lo_s, lag_hi_s):
     lo = int(math.floor(lag_lo_s / FRAME_S))
     hi = int(math.ceil(lag_hi_s / FRAME_S))
-    Wf = int(round(WINDOW_S / FRAME_S))
     out = []
     for w in wins:
         t0 = w['t0']
-        wl = min(Wf, len(song_env) - t0)
+        wl = min(w['wf'], len(song_env) - t0)
         r = _ncc_peak(video_env, _clip(song_env[t0:t0 + wl]), t0, lo, hi) if w['valid'] else None
         if r is None:
             out.append(dict(w, lag_s=None, rho=0.0, margin=0.0))
@@ -178,8 +181,12 @@ def _clip(x):
     return np.clip(x, -NORM_CLIP, NORM_CLIP)
 
 
-def _consensus(results):
-    """A5/A6 on search results (valid windows only). Returns dict."""
+def _consensus(results, video_dur=None):
+    """A5/A6 on search results (valid windows only). Returns dict.
+
+    T8: a window that, at the consensus lag, would lie (partly) outside the video could never have matched
+    (the song extends past the video's start for a negative offset, or past its truncated end); it is an
+    *edge* window, dropped from N_valid and from the edit/drift evidence instead of counting against f."""
     good = [r for r in results if r['valid'] and r['lag_s'] is not None]
     n_valid = sum(1 for r in results if r['valid'])
     if not good:
@@ -192,13 +199,20 @@ def _consensus(results):
     best = max(groups, key=lambda g: (len(g), float(rhos[g].sum())))
     offset_s = _weighted_median(lags[best], rhos[best])
     spread_ms = float(np.median(np.abs(lags[best] - np.median(lags[best]))) * 1000)
-    f = len(best) / max(n_valid, 1)
+    edge = np.zeros(len(good), bool)
+    if video_dur is not None:
+        tol = 2 * FRAME_S
+        for i, r in enumerate(good):
+            t = r['t0'] * FRAME_S + offset_s
+            edge[i] = i not in best and (t < -tol or t + r['wf'] * FRAME_S > video_dur + tol)
+    n_valid = n_valid - int(edge.sum())
+    f = len(best) / max(n_valid, MIN_VALID_WINDOWS)   # T8: 1 window of 1 is not "all windows agree"
     g = float(np.clip((np.median(rhos[best]) - G_RHO0) / G_RHO_RANGE, 0, 1))
     h = float(np.clip(np.median(margins[best]) / H_MARGIN_RANGE, 0, 1))
     conf = float(f * math.sqrt(g * h))
 
     # edit flag: second cluster with >=2 strong windows >250 ms away, or a strong step change
-    strong = rhos >= STRONG_RHO
+    strong = (rhos >= STRONG_RHO) & (margins >= STRONG_MARGIN) & ~edge   # T8: ambiguous peaks are not evidence
     edit = False
     for g2 in groups:
         if g2 is best:
@@ -229,53 +243,97 @@ def _consensus(results):
         if tt.max() - tt.min() > 20:
             slope = float(np.polyfit(tt, lags[near] * 1000.0, 1)[0])
             drift = abs(slope) > DRIFT_SLOPE_MS_PER_S
-    return dict(conf=conf, n_valid=n_valid, n_cluster=len(best), offset_s=prop_s,
+    return dict(conf=conf, n_valid=n_valid, n_cluster=len(best), offset_s=prop_s, n_edge=int(edge.sum()),
                 main_offset_s=offset_s, spread_ms=spread_ms, edit=edit, drift=drift,
                 slope_ms_per_s=slope, cluster_idx=best,
                 rho_med=float(np.median(rhos[best])), margin_med=float(np.median(margins[best])))
 
 
 # ---------------------------------------------------------------- pure entry
+def _frame_power(y, sr=SR):
+    """Mean square per analysis frame (HOP samples) -> window RMS via cumulative sums."""
+    hop = int(round(sr * FRAME_S))
+    n = len(y) // hop
+    return np.square(y[:n * hop].astype(np.float64)).reshape(n, hop).mean(axis=1)
+
+
+def features(song, video, sr=SR):
+    """Everything estimate_from_features needs, computed once (T8: lets the evaluation cache features).
+    Returns None-valued envelopes when an input is silent/too short (status decided by the caller)."""
+    song = np.asarray(song, dtype=np.float32)
+    video = np.asarray(video, dtype=np.float32)
+    f = dict(song_len_s=len(song) / sr, video_len_s=len(video) / sr,
+             video_rms_db=_rms_dbfs(video) if len(video) else -200.0, song_env=None, video_env=None,
+             song_pow=None)
+    if len(video) == 0 or f['video_rms_db'] < SILENT_RMS_DBFS or len(song) < sr * 2 or len(video) < sr * 2:
+        return f
+    f['song_env'] = onset_envelope(song, sr)
+    f['video_env'] = onset_envelope(video, sr)
+    f['song_pow'] = _frame_power(song, sr)
+    return f
+
+
 def estimate_offset(song, video, sr=SR, song_dur=None, video_dur=None):
     """Pure in-memory estimate. ``song``/``video`` are mono float arrays at ``sr``.
     Returns the result dict (see compute_offset_v2)."""
-    song = np.asarray(song, dtype=np.float32)
-    video = np.asarray(video, dtype=np.float32)
-    song_dur = song_dur if song_dur else len(song) / sr
-    video_dur = video_dur if video_dur else len(video) / sr
-    base = dict(offset_ms=None, offset_ms_int=None, confidence=0.0, spread_ms=None, flags=[],
-                status='error', windows=[], n_windows=0, n_valid=0, n_cluster=0,
-                song_dur=song_dur, video_dur=video_dur, algo_version=ALGO_VERSION)
-    if len(video) == 0 or _rms_dbfs(video) < SILENT_RMS_DBFS:
-        return dict(base, status='silent_video', flags=['silent_video'])
-    if len(song) < sr * 2 or len(video) < sr * 2:
-        return dict(base, status='error', flags=['too_short'])
+    return estimate_from_features(features(song, video, sr), song_dur, video_dur)
 
-    song_env = onset_envelope(song, sr)
-    video_env = _clip(onset_envelope(video, sr))
-    song_env_pre = song_env
-    # per-window validity
-    n = int(np.clip(round(song_dur / WINDOWS_PER_S), N_MIN, N_MAX))
-    win_s = min(WINDOW_S, song_dur * 0.5)
-    Wf = int(round(win_s / FRAME_S))
-    centres = np.linspace(WINDOW_SPAN[0], WINDOW_SPAN[1], n) * song_dur
+
+def lag_bounds(song_dur, video_dur):
+    """A4 bounded (primary) lag range in seconds."""
+    return LAG_MIN_S, max(-LAG_MIN_S, video_dur - song_dur + LAG_PAD_S)
+
+
+def place_windows(song_env, song_pow, song_dur, video_dur, lag_lo, lag_hi):
+    """A3 windows. T8: centres are spread over the part of the song that can land inside the video for
+    some lag in [lag_lo, lag_hi] (the whole song for any normal video); windows that cannot be placed
+    inside the video at all are marked ``searchable=False`` and excluded from N_valid."""
+    n_frames = len(song_env)
+    span_lo = max(0.0, -lag_hi)
+    span_hi = min(song_dur, n_frames * FRAME_S, video_dur - lag_lo)
+    span = max(0.0, span_hi - span_lo)
+    win_s = min(WINDOW_S, max(span, 1.0) * 0.5) if span < 2 * WINDOW_S else WINDOW_S
+    Wf = max(1, int(round(win_s / FRAME_S)))
+    n = int(np.clip(round(span / WINDOWS_PER_S), N_MIN, N_MAX))
+    centres = span_lo + np.linspace(WINDOW_SPAN[0], WINDOW_SPAN[1], n) * span
+    cp = np.concatenate(([0.0], np.cumsum(song_pow)))
     wins = []
     for c in centres:
         t0 = int(round((c - win_s / 2) / FRAME_S))
-        t0 = int(np.clip(t0, 0, max(0, len(song_env) - Wf)))
-        a, b = int(t0 * HOP), int((t0 + Wf) * HOP)
-        wins.append(dict(t0=t0, t_s=t0 * FRAME_S, rms_db=_rms_dbfs(song[a:b]),
-                         env_std=float(song_env_pre[t0:t0 + Wf].std())))
+        t0 = int(np.clip(t0, 0, max(0, n_frames - Wf)))
+        b = min(t0 + Wf, len(song_pow))
+        pw = (cp[b] - cp[t0]) / max(1, b - t0)
+        t_s = t0 * FRAME_S
+        searchable = (t_s + lag_lo + win_s <= video_dur + FRAME_S) and (t_s + lag_hi >= -FRAME_S)
+        wins.append(dict(t0=t0, wf=Wf, t_s=t_s, rms_db=10 * math.log10(max(pw, 1e-24)),
+                         env_std=float(song_env[t0:t0 + Wf].std()), searchable=bool(searchable)))
     med_std = float(np.median([w['env_std'] for w in wins])) or 1e-9
     for w in wins:
-        w['valid'] = bool(w['rms_db'] > VALID_RMS_DBFS and w['env_std'] > VALID_STD_REL * med_std)
+        w['valid'] = bool(w['searchable'] and w['rms_db'] > VALID_RMS_DBFS
+                          and w['env_std'] > VALID_STD_REL * med_std)
+    return wins
+
+
+def estimate_from_features(f, song_dur=None, video_dur=None):
+    song_dur = song_dur if song_dur else f['song_len_s']
+    video_dur = video_dur if video_dur else f['video_len_s']
+    base = dict(offset_ms=None, offset_ms_int=None, confidence=0.0, spread_ms=None, flags=[],
+                status='error', windows=[], n_windows=0, n_valid=0, n_cluster=0,
+                song_dur=song_dur, video_dur=video_dur, algo_version=ALGO_VERSION)
+    if f['video_len_s'] == 0 or f['video_rms_db'] < SILENT_RMS_DBFS:
+        return dict(base, status='silent_video', flags=['silent_video'])
+    if f['song_env'] is None:
+        return dict(base, status='error', flags=['too_short'])
+    song_env = f['song_env']
+    video_env = _clip(f['video_env'])
 
     def run(lo_s, hi_s):
+        wins = place_windows(song_env, f['song_pow'], song_dur, video_dur, lo_s, hi_s)
         res = _search(song_env, video_env, wins, lo_s, hi_s)
-        return res, _consensus(res)
+        return res, _consensus(res, video_dur)
 
-    hi = max(-LAG_MIN_S, video_dur - song_dur + LAG_PAD_S)
-    results, cons = run(LAG_MIN_S, hi)
+    lo, hi = lag_bounds(song_dur, video_dur)
+    results, cons = run(lo, hi)
     flags = []
     wide = False
     if cons['conf'] < WIDE_CONF:
@@ -288,7 +346,7 @@ def estimate_offset(song, video, sr=SR, song_dur=None, video_dur=None):
     out = dict(base)
     out['windows'] = [dict(t_s=r['t_s'], valid=r['valid'], lag_ms=None if r['lag_s'] is None else r['lag_s'] * 1000,
                            rho=r['rho'], margin=r['margin'], rms_db=r['rms_db']) for r in results]
-    out['n_windows'] = len(wins)
+    out['n_windows'] = len(results)
     out['n_valid'] = cons['n_valid']
     out['n_cluster'] = cons['n_cluster']
     out['confidence'] = cons['conf']
@@ -360,6 +418,48 @@ def decode_pcm(path, sr=SR):
     return np.frombuffer(r.stdout, dtype='<f4').astype(np.float32)
 
 
+def reference_stems(song_path):
+    """All files that make up what Clone Hero plays for this chart (T8).
+
+    In a multitrack chart ``song.ogg`` is only the backing stem (often digital silence for most of the
+    song); the instruments live in guitar/rhythm/bass/keys/drums[_N]/vocals[_N].ogg. The video carries the
+    full mix, so the reference must be the sum of all stems. ``crowd`` and ``preview`` are not part of the
+    mix. A file whose name is not a stem name (e.g. a standalone reference) is returned alone."""
+    p = Path(song_path)
+    if not STEM_RE.match(p.stem):
+        return [p]
+    stems = [f for f in p.parent.iterdir()
+             if f.is_file() and f.suffix.lower() in AUDIO_EXTS and STEM_RE.match(f.stem)]
+    # one file per stem name (prefer the extension order of AUDIO_EXTS), song first
+    by_name = {}
+    for f in sorted(stems, key=lambda f: AUDIO_EXTS.index(f.suffix.lower())):
+        by_name.setdefault(f.stem.lower(), f)
+    if p.stem.lower() not in by_name:
+        by_name[p.stem.lower()] = p
+    return sorted(by_name.values(), key=lambda f: (f.stem.lower() != 'song', f.stem.lower()))
+
+
+def decode_reference(song_path, sr=SR):
+    """Decode and sum all stems of the chart (see reference_stems). Returns (mono float32, duration_s)."""
+    parts = []
+    for f in reference_stems(song_path):
+        try:
+            try:
+                x = decode_pcm(f, sr)
+            except RuntimeError:        # one retry: transient pipe errors seen under parallel load
+                x = decode_pcm(f, sr)
+        except RuntimeError:
+            if Path(f) == Path(song_path):
+                raise
+            continue                    # an undecodable extra stem is skipped; the rest still identifies the song
+        parts.append(x)
+    n = max(len(x) for x in parts)
+    mix = np.zeros(n, np.float32)
+    for x in parts:
+        mix[:len(x)] += x
+    return mix, n / sr
+
+
 def find_song_audio(song_dir):
     song_dir = Path(song_dir)
     for ext in AUDIO_EXTS:
@@ -381,8 +481,9 @@ def compute_offset_v2(song_path, video_path):
             return dict(err, status='no_reference_audio', flags=['no_reference_audio'])
         if not has_audio_stream(video_path):
             return dict(err, status='silent_video', flags=['silent_video'])
-        sd, vd = probe_duration(song_path), probe_duration(video_path)
-        song, video = decode_pcm(song_path), decode_pcm(video_path)
+        song, sd = decode_reference(song_path)     # all stems summed (T8)
+        vd = probe_duration(video_path)
+        video = decode_pcm(video_path)
         return estimate_offset(song, video, SR, song_dur=sd or None, video_dur=vd or None)
     except Exception as e:  # decode failure etc. -> retried next run
         return dict(err, status='error', flags=['error'], error=str(e))

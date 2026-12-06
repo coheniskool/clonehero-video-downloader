@@ -11,6 +11,7 @@ from scipy.signal import butter, correlate, sosfiltfilt
 
 import offset_v2 as _v2
 
+ALGO_VERSION = "envB2"   # T8: reference = stem mix (envB1 used song.ogg only)
 SR_B = 8000
 ENV_SR = 1000
 LP_HZ = 20.0
@@ -44,8 +45,12 @@ def estimate_offset_envelope(song, video, sr=SR_B, song_dur=None, video_dur=None
         return dict(base, status='silent_video', flags=['silent_video'])
     if len(song) < sr * 2 or len(video) < sr * 2:
         return dict(base, flags=['too_short'])
-    s = envelope_1k(song, sr)
-    v = envelope_1k(video, sr)
+    return estimate_from_envelopes(envelope_1k(song, sr), envelope_1k(video, sr), song_dur, video_dur)
+
+
+def estimate_from_envelopes(s, v, song_dur, video_dur):
+    """Core of method B on two 1 kHz envelopes (T8: split out so evaluation can cache envelopes)."""
+    base = dict(offset_ms=None, z=0.0, status='error', flags=[], algo='envelope_1k')
     s = (s - s.mean()) / (s.std() + 1e-12)
     v = (v - v.mean()) / (v.std() + 1e-12)
     c = correlate(v, s, mode='full', method='fft')   # index k <-> lag = k - (len(s)-1) samples
@@ -77,8 +82,8 @@ def compute_offset_envelope(song_path, video_path):
             return dict(base, status='no_reference_audio', flags=['no_reference_audio'])
         if not _v2.has_audio_stream(video_path):
             return dict(base, status='silent_video', flags=['silent_video'])
-        sd, vd = _v2.probe_duration(song_path), _v2.probe_duration(video_path)
-        song = _v2.decode_pcm(song_path, SR_B)
+        vd = _v2.probe_duration(video_path)
+        song, sd = _v2.decode_reference(song_path, SR_B)   # all stems summed (T8)
         video = _v2.decode_pcm(video_path, SR_B)
         return estimate_offset_envelope(song, video, SR_B, sd or None, vd or None)
     except Exception as e:

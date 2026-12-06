@@ -318,3 +318,122 @@ Minimal `CH-VideoScript.py` edits:
 
 Parallel groups: {T2, T3, T4, T5, T6, T9, T10, T12} immediately; T11 after T3; T13 after T12.
 One commit per task. T19 writes to the library (pre-authorised by Aaron: backup + manifest + tested restore).
+
+## T15 screen tuning (2026-12-05)
+
+Discipline: rules tuned on the 75 labelled rows with **even** numeric `row_id` only (per-row errors inspected
+there); the 75 **odd** rows are held out and were read only as aggregate metrics
+(`tools/eval_screen.py --split even|odd|all`). Caveat: the T14 baseline report already listed its 5 false
+rejects by row, including odd rows, before tuning began; no rule below was added for an odd row.
+
+Changes to tiers 1-2 (`video_screen.py`):
+- **Duration (B2):** hard short-side bound `DUR_HARD_SHORT = -60 s` (was −25). Soft stays −60..−10 and
+  +45..+150; `DUR_HARD_LONG = 150`, `DUR_HARD_RATIO = 2.5` unchanged. Reason: official music-video edits run
+  25–45 s shorter than the album track; they now go to soft (−20) and the fingerprint decides.
+- **Performance keywords** (title only, hard unless owned): `live, cover, acoustic, remix, unplugged`, plus a
+  venue marker `" @ <word>"` (owned via "live"). Exceptions: `cover art` is not a cover; `live` in a title
+  that also says `official video` / `official music video` is soft `LIVE_WITH_OFFICIAL_PENALTY = -25`
+  (live-footage videos often carry the studio audio). These words were removed from the soft list.
+- **Hard keywords added:** `rb1 rb2 rb3 rb4 rbn fbfc pro drums pro keys pro guitar` (owned words still
+  exempt, e.g. "(RB3 version)" charts).
+- **Difficulty regex:** `hard rock` is not a difficulty term.
+- **Description:** hard only for `clone hero`, `guitar hero`, `karaoke` and `rock band <1-4|dlc|blitz|rivals|
+  unplugged|vr>`; a bare `rock band` (genre) is soft `DESC_ROCK_BAND_PENALTY = -15`; `rock band network`
+  (artists promoting their RBN release) is ignored.
+- **Base score:** if the whole normalised song name occurs in the title, the name-similarity part is the full
+  40 (plain "Artist - Song" uploads now reach the pass score 70).
+- `PASS_SCORE = 70`, `TIE_WINDOW = 5` unchanged.
+
+Results (tiers 1-2; `research/eval/screen_metrics.md`):
+
+| set | reject precision (≥ 95 %) | false-reject on right (≤ 2 %) | wrong recall by reject | wrong passed | cover/live reject recall |
+|---|---|---|---|---|---|
+| baseline, all 150 | 93.8 % (75/80) | 8.8 % (5/57) | 80.6 % | 2.2 % (2/93) | 12.5 % (2/16) |
+| tuning (even) | 100 % (41/41) | 0 % (0/28) | 87.2 % | 0 % (0/47) | 4/8 |
+| **held-out (odd)** | **97.6 % (40/41)** | **3.4 % (1/29)** | **87.0 %** | 13.0 % (6/46) | 4/8 |
+
+Held-out verdict: precision target **met**; false-reject target **not met** (1 of 29 right videos; with
+29 rows any single error exceeds 2 %). Wrong videos passing tier 1-2 rose on held-out (baseline odd 2/46 →
+6/46), most likely from the base-score change; new downloads still pass through tier 3 (fingerprint) before
+being accepted. Duration-tier hard rejects on right videos: 0/57.
+
+## T8 calibration (2026-12-06, offset_v2 `v2.1`, method B `envB2`)
+
+### Root causes of the T7 result (A ok on 0/580 synthetic positives, bimodal errors)
+1. **Wrong reference audio (dominant, real and synthetic).** 186 of 269 library charts are multitrack: `song.ogg`
+   is only the backing stem and is digital silence for most of the song (e.g. s19: audible for the first 10 s
+   of 313 s). A1 said "reference = full mix" but used `song.ogg`. Fix: `offset_v2.reference_stems()` /
+   `decode_reference()` sum song + guitar/rhythm/bass/keys/drums[_N]/vocals[_N]/harmonies (not crowd,
+   preview); an undecodable extra stem is skipped, a failing `song.*` is an error. Used by A and B.
+2. **A2 onset feature with `aggregate=np.median`** gives an envelope that is exactly 0 on most frames (fewer
+   than half the mel bands rise at once), so window std ≈ 0, windows marked invalid, and NCC peaks sit on a
+   few spikes. Fix: `aggregate=np.mean` (librosa default); same-recording window ρ went from ~0.3–0.7 to ~0.95.
+3. **Synthetic generator semantics (demonstrably wrong, fixed in `tools/make_synthetic.py`).** Videos were
+   cut from `song.ogg` only (22 literally silent files) and from the first 120 s, while the reference was the
+   full 3–10 min song: `video_dur − song_dur` was −100 s or so, so the A4 lag bound, the A8 sanity bound
+   (`implausible_magnitude` on nearly every row) and window placement (most windows beyond the video) were
+   all wrong for the corpus, not for real videos. Now: source = stem mix, and the exact clipped mix is written
+   to `refs/<id>.flac` and named as `ref_song`. New corpus: `.cache/t8/synth/` (same 20 songs, same seed);
+   the old `.cache/synth/` is left untouched and should not be used.
+4. **Edge windows counted as failures.** For a negative offset the first window starts before the video;
+   for a truncated tail the last window ends after it. They could never match yet counted in N_valid
+   (f = 4/6 → conf 0.67) and, having a spurious "strong" peak, raised `edit_suspected`. Fix: windows that at
+   the consensus lag fall outside the video are *edge* windows, dropped from N_valid and from edit/drift
+   evidence; windows are placed only over the song span that can land inside the video for some lag
+   (`place_windows`). To keep a 1-window "consensus" from scoring f = 1, `f = |C| / max(N_valid, 4)`.
+5. **"Strong" window for edit/drift** now also needs margin ρ − ρ2 ≥ 0.05 (an ambiguous peak is not
+   evidence of an edit; this was the cause of a real 100 s test song failing at −1900 ms).
+6. Reporting bug in `tools/eval_offset.py`: `agree_AB == 1` compared a CSV string with an int, so
+   "A-accepted with B agreement" always printed 0. Fixed; summary now also prints the even/odd song split.
+
+### Final constants (changed from §A in **bold**)
+`ONSET_AGG = **np.mean**`, `STRONG_MARGIN = **0.05**` (new), `f = |C| / **max(N_valid, MIN_VALID_WINDOWS=4)**`,
+edge-window exclusion (new). Unchanged after calibration: `CLUSTER_TOL_S 0.025`, `G_RHO0 0.10`,
+`G_RHO_RANGE 0.30`, `H_MARGIN_RANGE 0.15`, `CONF_ACCEPT 0.70`, `CONF_REVIEW 0.40`, `SPREAD_OK_MS 10`,
+`STRONG_RHO 0.25`, `SILENT_RMS_DBFS −70`, lag bounds, sanity bounds, wide fallback (never `ok`).
+Accept threshold: on the tuning split the highest negative confidence is 0.21 (all 200 negatives ≤ 0.24);
+every clean positive is ≥ 0.997. 0.70 was kept (large margin both ways) rather than lowered to the
+minimum that passes, because real videos are messier than the corpus.
+
+### Synthetic results (`research/eval/offset_summary.md`; tuned on even song index, odd held out)
+| metric | tune (even) | held out (odd) |
+|---|---|---|
+| A within 5 ms, clean/codec/level/bandpass | 210/210 | 210/210 |
+| A accepted (`ok`), clean/codec/level/bandpass | 210/210 | 205/210 (97.6 %) |
+| accepted (all kinds) within 50 ms | 270/270 | 264/264 (max err 2.0 ms) |
+| accepted rows where B agrees ≤ 30 ms | 270/270 | 264/264 |
+| negatives accepted | 0/100 | 0/100 |
+All 580 positives: accepted 534, |err| median 0.1 ms, p95 1.3 ms, max 3.1 ms; `edit_suspected` 20/20;
+`drift_suspected` 17/20 (none of the 40 accepted). Held-out non-accepts: 3 rows of the 70 s song (s07; only
+3 usable windows → `low_information`) and 2 rows where a tail edge window with ρ ≈ 0.6 raised
+`edit_suspected` (review, offset still exact). Seen only on held-out data, so not tuned away.
+Acceptance bar (tasks/overnight-2026-12-05.md): ≥ 90 % of accepted within ±50 ms — 100 %; accept rate ≥ 60 %
+— 97.6 %; 0 negatives — 0/100. **Met on held-out.** C1 targets (≥ 95 % within 5 ms; 0 negatives) also met.
+
+### Real library (269 videos; A/B from the same code via cached features, `tools/t8_calibrate.py --real`)
+- A status: ok 201, review 22, reject 37, silent_video 9. **Accepted 201/260 with audio (77 %); B agrees
+  ≤ 30 ms on 201/201** (bar ≥ 80 %: met). A vs B on all rows with both values: 230/260.
+- Accepted vs existing `video_start_time` (117 with a value; 18 of them are 0 = unset): ≤ 20 ms 22, ≤ 50 ms
+  31, ≤ 250 ms 49, > 1 s 51.
+- Disagreements (> 50 ms, 86) classified: **existing = 0/unset 17**; **existing a multiple of 64 ms 52**
+  (provenance unknown, consistent with a quantised automated write, not a human round number; for 50/52 the
+  A lag fits the durations better — median |video_dur − song_dur − L| 11.9 s for A vs 24.9 s for existing —
+  and e.g. Anita Maj: video 104 s longer than the song, A +13.2 s, existing −10.2 s); **hand-set value off by
+  50–300 ms 16** (round numbers such as −2000 vs A −2051, −3000 vs −2885; Taylor Swift +120 500 vs +120 189);
+  other 1. No case was classed as wrong video or different cut among *accepted* rows: in every one inspected
+  (10 listed in the T8 report), all 7–10 windows spread over the whole song give the same lag within ~3 ms and
+  B matches, which a wrong video or a re-edited cut would not produce (those land in review/reject with
+  `edit_suspected`/`no_majority`, 59 rows).
+- Third look: the per-window lags are themselves 7–10 independent alignments across the song; no listening
+  check was possible tonight. The sign convention matches the human-set values that agree (Alt-J −1930 vs
+  −1929, Strokes −1800 vs −1848, Taylor Swift).
+
+### Still doubtful
+- A and B share the reference (stem mix) and the lag sign; B checks the feature and the search, not the
+  reference choice. Whether CH applies `video_start_time` with exactly this sign is verified only via the
+  agreeing human values above, not by playtest.
+- `research/eval/offset_real.csv` is regenerated by the background `eval_offset.py --only real` run
+  (file-level API, ~80 min); the numbers above come from the same estimator on cached features (the synthetic
+  run shows the two paths give identical results).
+- The 52 multiple-of-64 existing values differ from A by 0.1–58 s; A9 already refuses to overwrite
+  |N − E| > 500 ms without conf ≥ 0.85, X and a fingerprint check; the policy decision is Aaron's.
