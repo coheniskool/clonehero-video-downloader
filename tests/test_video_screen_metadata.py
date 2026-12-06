@@ -56,9 +56,60 @@ def test_vevo_official_video_passes_with_high_score():
 	assert r.verdict == "pass" and r.score >= 90
 
 
-def test_soft_penalty_live_drops_below_threshold():
+def test_live_is_hard_reject_unless_owned():
+	# T15: was a soft -25 penalty; a live performance is a different recording (labelled wrong_cover_live)
 	r = verdict("Def Leppard - Photograph (Live)")
-	assert not r.hard_reject and r.verdict == "suspect"
+	assert r.hard_reject and r.verdict == "reject"
+
+
+def test_live_next_to_official_video_stays_soft():
+	r = verdict("Def Leppard - Photograph (Official Music Video) live footage")
+	assert not r.hard_reject and any("live with official video" in x for x in r.reasons)
+
+
+@pytest.mark.parametrize("title", [
+	"Def Leppard - Photograph Cover", "Def Leppard - Photograph (Acoustic)",
+	"Def Leppard - Photograph (Remix)", "Def Leppard - Photograph Unplugged",
+	"Def Leppard - Photograph @ Download Festival 2019",
+])
+def test_performance_keywords_hard(title):
+	assert verdict(title).hard_reject
+
+
+def test_cover_art_and_handles_are_not_performance():
+	r = verdict("Def Leppard - Photograph (cover art) follow @defleppard")
+	assert not any(x.startswith("performance") for x in r.reasons)
+
+
+@pytest.mark.parametrize("title", ["Photograph RB3 FBFC", "Photograph Pro Drums", "Photograph RBN"])
+def test_rhythm_game_shorthand_hard(title):
+	assert verdict(title).hard_reject
+
+
+def test_owned_rb3_version_not_rejected_for_rb3():
+	song = dict(SONG, name="Photograph (RB3 version)")
+	r = module.screen_metadata(cand("Def Leppard - Photograph (RB3 Version)"), song)
+	assert not any("rb3" in x for x in r.reasons)
+
+
+def test_hard_rock_is_not_a_difficulty():
+	assert not any(x.startswith("difficulty") for x in verdict("Photograph live at Hard Rock Cafe").reasons)
+
+
+def test_description_rock_band_genre_or_network_not_hard():
+	a = verdict("Def Leppard - Photograph", desc="Def Leppard are an English rock band")
+	b = verdict("Def Leppard - Photograph", desc="now available on the rock band network")
+	assert not a.hard_reject and any("description mentions rock band (-15)" == x for x in a.reasons)
+	assert not b.hard_reject and not any("rock band" in x for x in b.reasons)
+
+
+def test_description_rock_band_game_title_hard():
+	assert verdict("Def Leppard - Photograph", desc="played in Rock Band 3 on expert").hard_reject
+
+
+def test_song_name_inside_title_gets_full_name_score():
+	r = verdict("Def Leppard - Photograph", channel="Some Label")
+	assert r.score >= 70 and r.verdict == "pass"
 
 
 def test_remaster_sets_edition_flag():
@@ -127,7 +178,8 @@ def test_whole_word_matching_no_substring_hits():
 @pytest.mark.parametrize("video_dur,expected", [
 	(238, "pass"), (237.9, "soft"),          # delta -10 / just beyond
 	(293, "pass"), (293.1, "soft"),          # +45 / just beyond
-	(223, "soft"), (222.9, "hard"),          # -25 / just beyond
+	(223, "soft"), (222.9, "soft"),          # -25 / just beyond: soft since T15
+	(188, "soft"), (187.9, "hard"),          # -60 / just beyond (T15 short-side hard bound)
 	(398, "soft"), (398.1, "hard"),          # +150 / just beyond
 ])
 def test_duration_boundaries(video_dur, expected):
@@ -163,7 +215,9 @@ def test_song_dur_s_alternative_key():
 
 # --- ranking ---
 def test_rank_drops_rejects_and_orders_by_score():
-	cs = [cand("Photograph lyric video"), cand("Def Leppard - Photograph (Live)"),
+	# T15: the middle candidate was "(Live)", which is now a hard reject; "(2019 Remastered)" keeps the
+	# original intent (a soft-penalised, non-rejected candidate ranked below the official video)
+	cs = [cand("Photograph lyric video"), cand("Def Leppard - Photograph (2019 Remastered)"),
 		  cand("Def Leppard - Photograph (Official Music Video)", "DefLeppardVEVO")]
 	ranked = module.rank_candidates(cs, SONG)
 	assert [c["title"] for c, _ in ranked][0].endswith("(Official Music Video)")

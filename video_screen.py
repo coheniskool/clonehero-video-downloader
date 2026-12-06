@@ -14,6 +14,11 @@ from difflib import SequenceMatcher
 
 PASS_SCORE = 70
 TIE_WINDOW = 5
+# Tier 2 hard bounds (s). T15: short side widened -25 -> -60; official music videos are often edits
+# 25-45 s shorter than the album track (soft, then fingerprint), unrelated short videos are far shorter.
+DUR_HARD_SHORT = -60
+DUR_HARD_LONG = 150
+DUR_HARD_RATIO = 2.5
 
 HARD_KEYWORDS = [
 	"lyric", "lyrics", "lyric video", "karaoke", "gameplay", "playthrough", "clone hero", "rock band",
@@ -22,14 +27,27 @@ HARD_KEYWORDS = [
 	"guitar cover", "drum cover", "bass cover", "piano cover", "vocal cover", "tabs", "backing track",
 	"no vocals", "instrumental", "nightcore", "slowed", "sped up", "reverb", "8d", "1 hour", "10 hours",
 	"loop", "full album",
+	# T15: rhythm-game shorthand seen in gameplay titles
+	"rb1", "rb2", "rb3", "rb4", "rbn", "fbfc", "pro drums", "pro keys", "pro guitar",
 ]
-_DIFFICULTY_RE = re.compile(r"\b(?:expert|hard|medium|easy|normal|beginner|advanced)(?:\+|\s+plus)?\b",
+# "hard rock" is a genre (or the Hard Rock venue), not a difficulty (T15)
+_DIFFICULTY_RE = re.compile(r"\b(?:expert|hard(?!\s+rock\b)|medium|easy|normal|beginner|advanced)(?:\+|\s+plus)?\b",
 							re.IGNORECASE)
-DESCRIPTION_KEYWORDS = ["clone hero", "rock band", "guitar hero", "karaoke"]
+# Description: hard only for unambiguous game/karaoke mentions. A bare "rock band" is usually a genre
+# ("an American rock band") and "rock band network" is artists promoting their RBN release (T15).
+DESCRIPTION_KEYWORDS = ["clone hero", "guitar hero", "karaoke"]
+_DESC_ROCK_BAND_GAME_RE = re.compile(r"(?<!\w)rock band (?:[1-4]|dlc|blitz|rivals|unplugged|vr)(?!\w)")
+_DESC_ROCK_BAND_RE = re.compile(r"(?<!\w)rock band(?! network)(?!\w)")
+DESC_ROCK_BAND_PENALTY = -15
+
+# T15: a different performance/recording of the song (title only, hard unless owned). "live" next to
+# "official (music) video" stays soft: such videos often lay the studio audio over live footage.
+PERFORMANCE_KEYWORDS = ["live", "cover", "acoustic", "remix", "unplugged"]
+LIVE_WITH_OFFICIAL_PENALTY = -25
+_VENUE_RE = re.compile(r"\s@\s+\w")   # "Song @ Lollapalooza 2022" (fan-filmed live), not "@handle"
 
 # (keyword, penalty, sets edition_flag)
 SOFT_KEYWORDS = [
-	("live", -25, False), ("cover", -30, False), ("acoustic", -25, False), ("remix", -25, False),
 	("official audio", -15, False), ("audio", -15, False), ("visualizer", -20, False),
 	("demo", -15, False), ("extended", -15, False), ("radio edit", -10, False),
 	("remaster", -10, True), ("remastered", -10, True), ("4k", -10, True), ("restored", -10, True),
@@ -79,6 +97,8 @@ def _base_score(title, artist, name):
 	if a and a in t:
 		score += 30
 	sim = SequenceMatcher(None, n, t).ratio()
+	if n and _has(normalize(t), normalize(n)):
+		sim = 1.0   # T15: whole song name inside a longer "Artist - Song" title is a full name match
 	score += 40 if sim > 0.8 else 25 if sim > 0.6 else 15 if sim > 0.4 else 0
 	if "official" in t:
 		score += 20
@@ -92,7 +112,7 @@ def screen_duration(video_dur, song_dur):
 	if not video_dur or not song_dur:
 		return None, None
 	delta = video_dur - song_dur
-	if delta < -25 or delta > 150 or video_dur > 2.5 * song_dur:
+	if delta < DUR_HARD_SHORT or delta > DUR_HARD_LONG or video_dur > DUR_HARD_RATIO * song_dur:
 		return "hard", delta
 	if delta < -10 or delta > 45:
 		return "soft", delta
@@ -126,8 +146,38 @@ def screen_metadata(candidate, song_info) -> ScreenResult:
 		if _has(desc_n, kw) and not owned(kw):
 			hard = True
 			reasons.append(f"description mentions: {kw}")
+	desc_rock_band_soft = False
+	if not owned("rock band"):
+		m = _DESC_ROCK_BAND_GAME_RE.search(desc_n)
+		if m:
+			hard = True
+			reasons.append(f"description mentions: {m.group(0)}")
+		elif _DESC_ROCK_BAND_RE.search(desc_n):
+			desc_rock_band_soft = True
+
+	official_video = _has(title_n, "official video") or _has(title_n, "official music video")
+	live_soft = False
+	for kw in PERFORMANCE_KEYWORDS:
+		if not _has(title_n, kw) or owned(kw):
+			continue
+		if kw == "cover" and _has(title_n, "cover art"):
+			continue
+		if kw == "live" and official_video:
+			live_soft = True
+			continue
+		hard = True
+		reasons.append(f"performance keyword: {kw}")
+	if _VENUE_RE.search(title) and not owned("live"):
+		hard = True
+		reasons.append("performance keyword: @ venue")
 
 	score = _base_score(title, song_info.get("artist"), song_info.get("name"))
+	if live_soft:
+		score += LIVE_WITH_OFFICIAL_PENALTY
+		reasons.append(f"live with official video ({LIVE_WITH_OFFICIAL_PENALTY})")
+	if desc_rock_band_soft:
+		score += DESC_ROCK_BAND_PENALTY
+		reasons.append(f"description mentions rock band ({DESC_ROCK_BAND_PENALTY})")
 
 	# soft penalties (title only, each at most once; "official audio" and "audio" not stacked)
 	audio_done = False
@@ -157,7 +207,7 @@ def screen_metadata(candidate, song_info) -> ScreenResult:
 	if re.search(r"-\s*topic\s*$", channel.casefold()):
 		score -= 15
 		reasons.append("Topic channel (-15)")
-	if _has(title_n, "official video") or _has(title_n, "official music video"):
+	if official_video:
 		score += 20
 		reasons.append("official video (+20)")
 

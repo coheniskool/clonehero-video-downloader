@@ -83,3 +83,19 @@ def test_eval_empty(tmp_path):
     p.write_text("row_id,title,label\nr1,t,\n", encoding="utf-8")
     md = es.main(["--labels", str(p), "--out", str(tmp_path / "m.md")])
     assert "nothing to evaluate" in md
+
+
+def test_eval_split_even_odd(tmp_path):
+    base = {"folder": "F:\Songs\A - S", "name": "S", "artist": "A", "song_length": "200000", "description": "",
+            "channel": "AVEVO", "duration": "203", "title": "A - S (Official Video)", "label": "right"}
+    rows = [{**base, "row_id": f"r{i:04d}"} for i in (1, 2, 3)]
+    p = tmp_path / "labels.csv"
+    with open(p, "w", encoding="utf-8", newline="") as fh:
+        w = csv.DictWriter(fh, fieldnames=list(rows[0]))
+        w.writeheader()
+        w.writerows(rows)
+    out = tmp_path / "m.md"
+    assert "Labelled rows evaluated: 1." in es.main(["--labels", str(p), "--out", str(out), "--split", "even"])
+    assert "Labelled rows evaluated: 2." in es.main(["--labels", str(p), "--out", str(out), "--split", "odd"])
+    md = es.main(["--labels", str(p), "--out", str(out)])
+    assert "Labelled rows evaluated: 3." in md and "## Split summary" in md and "| odd |" in md

@@ -5,7 +5,9 @@ right|wrong_lyric|wrong_gameplay|wrong_cover_live|wrong_other; `unsure` or blank
 runs video_screen tiers 1-2 (screen_metadata incl. screen_duration) and, only when the row has optional
 `song_audio` and `video_audio` paths that exist, tier 3 (fingerprint; otherwise skipped).
 Writes research/eval/screen_metrics.md. Read-only on inputs.
-Usage: python tools/eval_screen.py [--labels PATH] [--out PATH]
+Usage: python tools/eval_screen.py [--labels PATH] [--out PATH] [--split even|odd|all]
+--split keeps rows whose numeric row_id is even (tuning set) or odd (held-out set); with `all` (default)
+a split summary table (even / odd / all headline metrics) is added to the report.
 """
 import argparse, csv, re, sys
 from collections import Counter, defaultdict
@@ -122,15 +124,50 @@ def render(results, excluded):
     return "\n".join(L) + "\n"
 
 
+def row_split(row):
+    m = re.search(r"\d+", row.get("row_id") or "")
+    return None if not m else ("even" if int(m.group(0)) % 2 == 0 else "odd")
+
+
+def headline(results):
+    cm = defaultdict(Counter)
+    for r, res, _ in results:
+        cm["right" if r["label"].strip() == "right" else "wrong"][res.verdict] += 1
+    tp, fp_n = cm["wrong"]["reject"], cm["right"]["reject"]
+    n_wrong, n_right = sum(cm["wrong"].values()), sum(cm["right"].values())
+    cl = [x for x in results if x[0]["label"].strip() == "wrong_cover_live"]
+    return [pct(tp, tp + fp_n), pct(fp_n, n_right), pct(tp, n_wrong),
+            pct(tp + cm["wrong"]["suspect"], n_wrong), pct(cm["wrong"]["pass"], n_wrong),
+            pct(sum(1 for _, s, _ in cl if s.verdict == "reject"), len(cl))]
+
+
+def split_summary(rows):
+    L = ["", "## Split summary (even row_id = tuning set, odd = held-out)", "",
+         "| split | reject precision (>=95%) | false-reject on right (<=2%) | wrong recall by reject "
+         "| wrong recall by reject+suspect | wrong passed | cover_live reject recall |",
+         "|---|---|---|---|---|---|---|"]
+    for name in ("even", "odd", "all"):
+        res, _ = evaluate([r for r in rows if name == "all" or row_split(r) == name])
+        L.append(f"| {name} | " + " | ".join(headline(res)) + " |")
+    return L
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--labels", default=str(ROOT / "research" / "eval" / "screen_labels.csv"))
     ap.add_argument("--out", default=str(ROOT / "research" / "eval" / "screen_metrics.md"))
+    ap.add_argument("--split", choices=["even", "odd", "all"], default="all",
+                    help="evaluate only even (tuning) or odd (held-out) numeric row_ids")
     a = ap.parse_args(argv)
     with open(a.labels, encoding="utf-8", newline="") as fh:
         rows = list(csv.DictReader(fh))
+    if a.split != "all":
+        rows = [r for r in rows if row_split(r) == a.split]
     results, excluded = evaluate(rows)
     md = render(results, excluded)
+    marker = "\n\n## Confusion matrix"
+    insert = [f"Split: {a.split} (numeric row_id parity)."] if a.split != "all" else split_summary(rows)
+    md = md.replace(marker, "\n" + "\n".join(insert) + marker, 1)
     Path(a.out).parent.mkdir(parents=True, exist_ok=True)
     Path(a.out).write_text(md, encoding="utf-8")
     print(f"evaluated {len(results)} rows -> {a.out}")
