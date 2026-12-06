@@ -5,8 +5,8 @@
 - [x] T6 tool done; job 1205-c194 queued      - [x] T9 sync_policy.decide_write
 - [x] T10 video_screen tiers 1-2          - [x] T11 video_screen tier 3 (fpcalc)
 - [x] T12 tool done; job 1205-5606 queued          - [ ] T13 label 150 titles
-- [ ] T7 eval offsets (nightq)            - [ ] T8 calibrate (Opus)
+- [~] T7 tool committed; full run not yet queued            - [ ] T8 calibrate (Opus)
 - [ ] T14 eval screen                     - [ ] T15 tune screen (Opus)
-- [ ] T16 CH-VideoScript integration      - [ ] T17 run_library.py
+- [x] T16 CH-VideoScript integration      - [ ] T17 run_library.py
 - [ ] T18 dry run (nightq)                - [ ] T19 apply run (nightq)
 - [ ] T20 morning report
