@@ -16,6 +16,7 @@ MODULE_PATH = REPO_ROOT / 'CH-VideoScript.py'
 _spec = importlib.util.spec_from_file_location('ch_video_script_dry_run_test', MODULE_PATH)
 CH = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(CH)
+CH.USE_SYNC_V2 = False  # these tests cover the v1 fallback path
 
 FAKE_RESULT = {"offset_ms": 4200, "confidence_ratio": 9.0, "status": "ok"}
 

@@ -20,3 +20,7 @@ local_config.py
 
 # Local caches
 .cache/
+
+# video-sync run artifacts
+backups/
+runs/

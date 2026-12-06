@@ -106,6 +106,34 @@ except ImportError as exc:
     print("Run 'pip install audio-offset-finder numpy' and ensure ffmpeg is on PATH to enable it.")
 
 
+#SPEC-video-sync v2 modules; each is optional so the v1 behaviour remains the fallback.
+try:
+    import video_screen
+except ImportError:
+    video_screen = None
+try:
+    import sync_apply
+except ImportError:
+    sync_apply = None
+try:
+    import run_cache
+except ImportError:
+    run_cache = None
+
+#Folders the library-wide loops must never touch (SPEC-video-sync D1).
+_DUP_FOLDER_RE = re.compile(r"\[dup\d*\]", re.IGNORECASE)
+_REVIEW_DIRS = {"_needs_review", "_duplicates_review"}
+#Per-night cap on yt-dlp media fetches (SPEC-video-sync D5/B4); the budget file persists the count.
+DOWNLOAD_BUDGET_CAP = 50
+DOWNLOAD_BUDGET_PATH = Path(__file__).resolve().parent / ".cache" / "download_budget.json"
+
+
+def is_skipped_folder(path) -> bool:
+    """True for [dupN] folders and anything under _needs_review / _duplicates_review."""
+    parts = Path(path).parts
+    return any(_DUP_FOLDER_RE.search(part) or part.lower() in _REVIEW_DIRS for part in parts)
+
+
 def reset_search_failures() -> None:
     global search_failures
     search_failures = 0
@@ -138,8 +166,12 @@ def is_difficulty_search_result(video_title: str) -> bool:
     return bool(_DIFFICULTY_RESULT_RE.search(video_title))
 
 
-def search_youtube_candidates(query: str, artist: str, title: str, max_results: int = 3) -> list[dict[str, str]]:
-    """Search YouTube and return candidate videos filtered by title confidence and difficulty terms."""
+def search_youtube_candidates(query: str, artist: str, title: str, max_results: int = 8,
+                              song_folder: str | None = None) -> list[dict[str, str]]:
+    """Search YouTube and return candidate videos filtered by title confidence and difficulty terms.
+
+    With video_screen available, candidates are screened (hard rejects dropped) and ranked per
+    SPEC-video-sync B1; 'confidence' is then the screen score (0-100)."""
     search_query = f"ytsearch{max_results}:{query}"
     ydl_search_opts = {
         'quiet': True,
@@ -172,6 +204,11 @@ def search_youtube_candidates(query: str, artist: str, title: str, max_results: 
                         'title': video_title,
                         'confidence': confidence,
                         'reason': reason,
+                        'channel': entry.get('channel') or entry.get('uploader'),
+                        'channel_is_verified': entry.get('channel_is_verified'),
+                        'duration': entry.get('duration'),
+                        'view_count': entry.get('view_count'),
+                        'description': entry.get('description'),
                     })
     except (KeyboardInterrupt, SystemExit):
         raise
@@ -180,8 +217,35 @@ def search_youtube_candidates(query: str, artist: str, title: str, max_results: 
         print(f"  WARNING: YouTube search failed for '{query}': {exc}")
         return []
 
+    if video_screen is not None:
+        song_info = _screen_song_info(song_folder, artist, title)
+        screened = []
+        for cand, res in video_screen.rank_candidates(candidates, song_info, drop_rejected=False):
+            if res.hard_reject:
+                continue
+            cand['confidence'] = res.score
+            cand['reason'] = "; ".join(res.reasons) or cand['reason']
+            screened.append(cand)
+        return screened
+
     candidates.sort(key=lambda x: x['confidence'], reverse=True)
     return candidates
+
+
+def _screen_song_info(song_folder, artist, title) -> dict:
+    """Fields video_screen needs: name/artist/album/folder plus song_length (ms) from song.ini."""
+    info = {'name': title, 'artist': artist, 'album': '', 'folder': ''}
+    if song_folder:
+        info['folder'] = Path(song_folder).name
+        ini = next((p for p in Path(song_folder).glob('*.ini') if p.name.lower() == 'song.ini'), None) \
+            if Path(song_folder).is_dir() else None
+        if ini is not None:
+            text = ini.read_text(encoding='utf-8', errors='ignore')
+            for key in ('name', 'artist', 'album', 'song_length'):
+                m = re.search(rf'(?im)^[ \t]*{key}[ \t]*=[ \t]*(.*?)[ \t]*$', text)
+                if m and m.group(1):
+                    info[key] = m.group(1)
+    return info
 
 
 def parse_folder_name(folder_name: str) -> tuple[str, str]:
@@ -395,16 +459,33 @@ def detect_edition_marker(title: str | None) -> str | None:
 def save_video_metadata(song_folder: str, confidence: int, url: str, title: str | None = None) -> None:
     """Persist metadata for the downloaded video so future runs can decide whether to replace it."""
     metadata_path = Path(song_folder) / VIDEO_METADATA_FILENAME
-    metadata = {
-        "confidence": confidence,
-        "url": url,
-    }
+    #Merge into any existing file: other keys (offset, offset_v2, chart_rename_*) must survive.
+    metadata: dict = {}
+    if metadata_path.exists():
+        try:
+            loaded = json.loads(metadata_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                metadata = loaded
+        except (OSError, ValueError):
+            metadata = {}
+    metadata["confidence"] = confidence
+    metadata["url"] = url
     if title is not None:
         metadata["title"] = title
         edition_flag = detect_edition_marker(title)
         if edition_flag:
             metadata["edition_flag"] = edition_flag
-    metadata_path.write_text(json.dumps(metadata, indent=2), encoding="utf-8")
+        else:
+            metadata.pop("edition_flag", None)  # stale flag from a previous video's title
+    fd, tmp_path = tempfile.mkstemp(dir=song_folder, suffix=".json")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(metadata, handle, indent=2)
+        os.replace(tmp_path, metadata_path)
+    except Exception:
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
+        raise
 
 
 def load_edition_flag(song_folder: str) -> str | None:
@@ -1084,7 +1165,10 @@ def enrich_song_ini_metadata_library(home_folder: str, dry_run: bool = False) ->
     print()
 
 
-def apply_audio_offset(song_folder: str, dry_run: bool = False) -> bool:
+USE_SYNC_V2 = sync_apply is not None
+
+
+def apply_audio_offset(song_folder: str, dry_run: bool = False, run_ctx=None) -> bool:
     """Detect the audio/video sync offset for a freshly downloaded video and write it to the ini.
 
     Returns True if a confident offset was computed and written. Every attempt's
@@ -1094,7 +1178,22 @@ def apply_audio_offset(song_folder: str, dry_run: bool = False) -> bool:
     When dry_run is True, VFR detection/extraction/compute_offset() still run (so
     the user sees what would happen) but nothing is written: no CFR re-encode
     overwrite, no song.ini patch, no video_meta.json persistence.
+
+    When sync_apply (offset v2) is importable it does the work (SPEC-video-sync E.2): no VFR
+    re-encode, never-overwrite policy, backup + byte-level ini patch. The v1 code below is the fallback.
     """
+    if USE_SYNC_V2:
+        result = sync_apply.apply(song_folder, dry_run, run_ctx or (None if dry_run else sync_apply.default_run_ctx()))
+        decision = result.get("decision")
+        if dry_run and decision is not None:
+            print(f"  [dry-run] v2 offset {result.get('offset_ms')} conf={result.get('confidence', 0):.2f}: "
+                  f"{decision.status} ({decision.reason}) -- not written.")
+        elif result.get("written"):
+            print(f"  Offset v2 written for {Path(song_folder).name} (confidence={result.get('confidence', 0):.2f}).")
+        elif decision is not None:
+            print(f"  Offset v2 not written: {decision.status} ({decision.reason}).")
+        return bool(result.get("written"))
+
     if not OFFSET_SUPPORT:
         return False
 
@@ -1351,13 +1450,29 @@ def download_video_if_needed(url: str, currentSongFileFolder: str, candidate_con
         ydl_opts['cookiefile'] = COOKIES_FILE
     elif COOKIES_FROM_BROWSER:
         ydl_opts['cookiesfrombrowser'] = COOKIES_FROM_BROWSER
+    #Every yt-dlp media fetch counts against the persistent night cap, reserved *before* the call.
+    token = budget = None
+    if run_cache is not None:
+        try:
+            budget = run_cache.DownloadBudget(os.environ.get("CH_DOWNLOAD_BUDGET_PATH") or DOWNLOAD_BUDGET_PATH, DOWNLOAD_BUDGET_CAP)
+            token = budget.reserve(Path(currentSongFileFolder).name, url)
+        except run_cache.BudgetExhausted as e:
+            print(f"  Download refused: {e}")
+            return False
+        except run_cache.BudgetCorrupt as e:
+            print(f"  Download refused: {e}")
+            return False
     try:
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
             ydl.download([url])
+        if budget is not None:
+            budget.commit(token, "ok")
         if candidate_confidence is not None:
             save_video_metadata(currentSongFileFolder, candidate_confidence, url, title=title)
         return True
     except Exception as e:
+        if budget is not None:
+            budget.commit(token, "failed")
         print(f"  ERROR: Download failed for {currentSongFileFolder}: {e}")
         return False
 
@@ -1479,6 +1594,11 @@ def main() -> None:
         if not os.path.isdir(file):
             continue
 
+        if is_skipped_folder(file):
+            print(f"Skipping folder ({'duplicate' if _DUP_FOLDER_RE.search(file) else 'review'}): {file}")
+            skipped += 1
+            continue
+
         artist, title = parse_folder_name(file)
 
         if not artist and not title:
@@ -1556,7 +1676,7 @@ def main() -> None:
         if url is None:
             print(f"Sampling search YouTube for: {query}")
             try:
-                candidates = search_youtube_candidates(query, artist, title)
+                candidates = search_youtube_candidates(query, artist, title, song_folder=currentSongFileFolder)
             except (KeyboardInterrupt, SystemExit):
                 raise
             except BaseException as exc:
@@ -1697,7 +1817,7 @@ def main() -> None:
                 if url is None:
                     print(f"Searching YouTube for: {query}")
                     try:
-                        candidates = search_youtube_candidates(query, artist, title)
+                        candidates = search_youtube_candidates(query, artist, title, song_folder=currentSongFileFolder)
                     except (KeyboardInterrupt, SystemExit):
                         raise
                     except BaseException as exc:
