@@ -2,9 +2,9 @@
 - [x] T1 Spec
 - [x] T2 backup_tools + restore_backup   - [x] T3 run_cache + DownloadBudget
 - [ ] T4 offset_v2                        - [ ] T5 offset_envelope (method B)
-- [ ] T6 synthetic corpus (nightq)        - [x] T9 sync_policy.decide_write
-- [x] T10 video_screen tiers 1-2          - [ ] T11 video_screen tier 3 (fpcalc)
-- [ ] T12 meta_refetch (nightq)           - [ ] T13 label 150 titles
+- [x] T6 tool done; job 1205-c194 queued      - [x] T9 sync_policy.decide_write
+- [x] T10 video_screen tiers 1-2          - [x] T11 video_screen tier 3 (fpcalc)
+- [x] T12 tool done; job 1205-5606 queued          - [ ] T13 label 150 titles
 - [ ] T7 eval offsets (nightq)            - [ ] T8 calibrate (Opus)
 - [ ] T14 eval screen                     - [ ] T15 tune screen (Opus)
 - [ ] T16 CH-VideoScript integration      - [ ] T17 run_library.py
