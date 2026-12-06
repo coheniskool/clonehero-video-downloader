@@ -4,9 +4,9 @@
 - [x] T4 offset_v2                        - [x] T5 offset_envelope (method B)
 - [x] T6 tool done; job 1205-c194 queued      - [x] T9 sync_policy.decide_write
 - [x] T10 video_screen tiers 1-2          - [x] T11 video_screen tier 3 (fpcalc)
-- [x] T12 tool done; job 1205-5606 queued          - [ ] T13 label 150 titles
+- [x] T12 tool done; job 1205-5606 queued          - [~] T13 harvest queued (nightq), labelling pending
 - [~] T7 tool committed; full run not yet queued            - [ ] T8 calibrate (Opus)
-- [ ] T14 eval screen                     - [ ] T15 tune screen (Opus)
+- [~] T14 tool committed                     - [ ] T15 tune screen (Opus)
 - [x] T16 CH-VideoScript integration      - [x] T17 run_library.py
 - [ ] T18 dry run (nightq)                - [ ] T19 apply run (nightq)
 - [ ] T20 morning report
