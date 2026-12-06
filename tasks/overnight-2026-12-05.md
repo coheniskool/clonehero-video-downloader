@@ -19,3 +19,7 @@ Skip `[dupN]`, `_needs_review`, `_duplicates_review`.
 - [ ] Step 4 cross-check
 - [ ] Step 5 full run
 - [ ] Step 6 report
+
+## Status @ audit stage
+- Running in background: `tools/audit_measure.py` (Sonnet agent a2cbe0e32db5f057e) -> research/audit/audit_measure*.{csv,md}; `tools/library_scan.py` -> .cache/library_scan.json (inventory of videos/durations).
+- Code-read findings so far: find_offset_between_files uses MFCC xcorr, hop 128 @8kHz => 16ms quantization; correlates only first ~32s (2000 frames) of the video against song; no sub-frame refinement; no multi-window consensus; existing-video offsets are never recomputed (apply_audio_offset only after fresh download); new offset overwrites existing ini value unconditionally; search = ytsearch3 flat, ranks by title SequenceMatcher only, ignores channel/duration/description (yt-dlp flat results DO include channel, duration, verified flag, description snippet); only 626/946 existing videos have URL in video_meta.json, none store title.
