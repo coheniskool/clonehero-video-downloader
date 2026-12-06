@@ -24,6 +24,7 @@ import sync_policy
 
 META_NAME = "video_meta.json"
 META_KEY = "offset_v2"
+HAND_SET_HOLD_MS = 500.0     # larger changes to non-v1-signature existing values are held for review
 AGREE_TOL_MS = 30.0          # A7: X = |offset - B| <= 30 ms
 VIDEO_EXTS = (".mp4", ".mkv", ".webm", ".avi", ".mov", ".m4v", ".flv", ".ogv")
 _VST_VALUE_RE = re.compile(rb"(?im)^[ \t]*video_start_time[ \t]*=[ \t]*([^\r\n]*)")
@@ -135,7 +136,10 @@ def apply(song_folder, dry_run: bool = False, run_ctx: RunContext | None = None)
     meta = meta if isinstance(meta, dict) else {}
     prev = meta.get(META_KEY) if isinstance(meta.get(META_KEY), dict) else {}
 
-    a, b = _measure(audio, video, ctx)
+    if audio is None:   # no usable reference audio: report, never crash (3 dry-run errors were this)
+        a, b = dict(status="no_reference_audio", flags=["no_reference_audio"]), {}
+    else:
+        a, b = _measure(audio, video, ctx)
     status = a.get("status", "error")
     flags = list(a.get("flags") or [])
     if meta.get("edition_flag"):
@@ -168,6 +172,12 @@ def apply(song_folder, dry_run: bool = False, run_ctx: RunContext | None = None)
         decision = sync_policy.decide_write(
             existing_ms=existing, existing_origin=origin, existing_conf=old_conf, new_ms=off,
             conf=conf, spread_ms=spread or 0.0, agree=agree, flags=flags, status=status, fingerprint=fp)
+    # Overnight 2026-12-05 rule: a LARGE change to an existing value that lacks the legacy-v1 signature
+    # (v1 wrote multiples of 64 ms, never round hundreds) is probably deliberate/hand-set: hold it for review.
+    if (decision.write and existing not in (None, 0) and abs(off - existing) > HAND_SET_HOLD_MS
+            and not (existing % 64 == 0 and existing % 100 != 0)):
+        decision = sync_policy.WriteDecision(False, None, "held_handset_large_delta",
+                                             f"existing {existing} looks hand-set; change of {abs(off - existing):.0f} ms held for review")
     res["decision"] = decision
     res["status"] = decision.status
 

@@ -134,3 +134,22 @@ def test_no_video_or_ini_is_skipped(tmp_path, song):
     f = tmp_path / "empty"
     f.mkdir()
     assert sync_apply.apply(f, False, ctx(tmp_path))["status"] == "skipped"
+
+
+def test_large_change_to_handset_value_is_held_but_v1_signature_value_is_replaced(tmp_path, song):
+    # existing 5000 (round => hand-set) vs measured 1500: change 3500 ms -> held
+    f = make_folder(tmp_path, song, 1500, ini=INI + b"video_start_time = 5000\r\n", name="HandSet")
+    r = sync_apply.apply(f, False, ctx(tmp_path))
+    assert not r["written"] and r["status"] == "held_handset_large_delta"
+    assert b"video_start_time = 5000" in (f / "song.ini").read_bytes()
+    # existing 6464 = 101*64 (v1 signature) -> replaced
+    g = make_folder(tmp_path, song, 1500, ini=INI + b"video_start_time = 6464\r\n", name="V1Sig")
+    r2 = sync_apply.apply(g, False, ctx(tmp_path))
+    assert r2["written"] and b"video_start_time = 6464" not in (g / "song.ini").read_bytes()
+
+
+def test_missing_reference_audio_is_reported_not_crash(tmp_path, song):
+    f = make_folder(tmp_path, song, 1500, name="NoRef")
+    (f / "song.wav").unlink()
+    r = sync_apply.apply(f, True, ctx(tmp_path))
+    assert r["status"] in ("no_reference_audio", "error") and not r["written"]
