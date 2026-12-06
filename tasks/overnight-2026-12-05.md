@@ -50,3 +50,4 @@ Decision: long jobs (T6,T7,T12,T18,T19) go through nightq (~/Projects/nightq; ta
 ## Screen policy (supervisor, 2026-12-05 ~00:10)
 - Tuned screen MAY gate tonight's new downloads (<=50). It may NOT remove/replace/move any existing video; for existing videos it only writes a flag list (song, video title/channel, reason) in the report.
 - Held-out numbers (precision 97.6%, false-reject 3.4% n=29) are as measured BEFORE any 'fc' fix. I did not fix standalone 'fc' (no untested change).
+- 03:01 usage limit reset; T8 agent a592dde63203d1af6 resumed via SendMessage (asked to report within ~60 min). T15 committed earlier. Remaining: T8 result -> bar check -> T18 dry run (offset writes only if bar met by ~05:00, else dry-run + BLOCKED) -> screen flag list for existing videos -> new downloads (<=50, screen+fingerprint gated) -> T19 -> T20 report. Cron 93c412f6 still active.
