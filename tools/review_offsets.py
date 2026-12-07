@@ -4,12 +4,17 @@ Each preview shows the chart's Expert notes scrolling beside the video at the wr
 By default the song is in the LEFT ear and the video's own audio in the RIGHT ear (aligned = one
 sound, misaligned = echo); `g` replays with the song only, as in game.
 
+`+` / `-` nudge the offset by 100 ms (or `+250`, `-40`) and replay; `w` saves the nudged value
+to song.ini after backing it up. Video behind the song: `+`. Video ahead of the song: `-`.
+Apart from `w`, nothing in the library is changed.
+
     .venv\\Scripts\\python tools\\review_offsets.py            # the 8 suggested songs
     .venv\\Scripts\\python tools\\review_offsets.py Strokes    # any written song, by name
 """
 import argparse
 import csv
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -18,6 +23,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from PIL import Image, ImageDraw  # noqa: E402
+import backup_tools  # noqa: E402
+import sync_apply  # noqa: E402
 from chart_notes import load_notes  # noqa: E402
 from offset_v2 import find_song_audio, reference_stems  # noqa: E402
 
@@ -27,6 +34,8 @@ DEFAULT = ['Discord (EuroChaos', 'Blue Water Dance', 'You Give Love a Bad Name (
            'Freezepop - Doppel', 'A Bullet in the Head', 'At The Door (3-UP)', 'You Will Leave a Mark']
 VIDEO_EXTS = ('.webm', '.mp4', '.avi', '.ogv', '.mkv')
 CLIP_S = 20
+NUDGE_MS = 100
+BACKUP_ROOT = r'M:\_ch_sync_backups'
 FPS = 30
 HW, HH = 320, 450        # highway size
 STRIKE_Y = 400
@@ -46,6 +55,23 @@ def load_written(names):
             print(f'No written offset matches {name!r}')
         out.extend(hits)
     return out
+
+
+def nudge_step(command):
+    """`+`, `-`, `+250`, `- 40` -> milliseconds to add; anything else -> None."""
+    m = re.fullmatch(r'([+-])\s*(\d*)', command)
+    if not m:
+        return None
+    step = int(m.group(2) or NUDGE_MS)
+    return step if m.group(1) == '+' else -step
+
+
+def save_offset(folder, value_ms, session):
+    """Back up, patch only video_start_time, and mark it hand-set so a re-sync leaves it alone."""
+    ini = Path(folder) / 'song.ini'
+    if backup_tools.write_video_start_time(ini, value_ms, session) != 'ok':
+        raise RuntimeError('song.ini write failed; the original was restored')
+    sync_apply.merge_meta(Path(folder), {'manual_offset_ms': value_ms}, session)
 
 
 def highway_frame(notes, part, t):
@@ -127,52 +153,84 @@ def main():
     ap.add_argument('--render-only', action='store_true', help='build every preview, play nothing')
     ap.add_argument('--at', type=float, help='song time in seconds to start the preview')
     ap.add_argument('--part', choices=['guitar', 'drums', 'bass', 'keys'], help='which chart part to show')
+    ap.add_argument('--backup-root', default=BACKUP_ROOT, help='where `w` backs up before writing')
     args = ap.parse_args()
+    session = None
     sys.stdout.reconfigure(encoding='utf-8', errors='replace')
     songs = load_written(args.names or DEFAULT)
     with tempfile.TemporaryDirectory(prefix='ch-review-') as tmp:
         for i, r in enumerate(songs, 1):
             name = Path(r['folder']).name
-            new, old = r['after'], r['before'] or 0
-            print(f"\n[{i}/{len(songs)}] {name}\n  old {r['before']}  ->  new {new}")
+            old = r['before'] or 0
             try:
+                saved = sync_apply.read_existing_offset(Path(r['folder']) / 'song.ini')
+                saved = r['after'] if saved is None else saved
                 part, notes = load_notes(r['folder'], args.part)
-            except Exception as e:  # noqa: BLE001 - one bad chart must not end the review
-                print('  FAILED to read chart:', e)
+            except Exception as e:  # noqa: BLE001 - one bad song must not end the review
+                print(f'\n[{i}/{len(songs)}] {name}\n  FAILED to read song:', e)
                 continue
+            value = saved
             # same song passage for old and new, late enough that neither needs video before 0:00
             wanted = args.at if args.at is not None else notes[0][0] - 3
-            start = max(wanted, 0.0, -min(new, old) / 1000)
+            start = max(wanted, 0.0, -min(value, old) / 1000)
+            print(f"\n[{i}/{len(songs)}] {name}\n  before {r['before']}  ->  now {saved}")
             print(f'  {part} chart, preview starts at {start:.1f}s')
             clips = {}
 
-            def clip(key):
-                if key not in clips:
-                    clips[key] = Path(tmp) / f'{i}-{key}.mp4'
-                    render(r['folder'], old if key == 'old' else new, start, clips[key], notes, part,
-                           game_audio=key == 'game')
-                return clips[key]
+            def clip(offset, game=False):
+                if (offset, game) not in clips:
+                    out = Path(tmp) / f'{i}-{len(clips)}.mp4'
+                    # a large negative nudge needs a later start, so the video is not read before 0:00
+                    render(r['folder'], offset, max(start, -offset / 1000), out, notes, part, game_audio=game)
+                    clips[(offset, game)] = out
+                return clips[(offset, game)]
+
+            def show(offset, game=False):
+                play(clip(offset, game), f'{offset} ms{" (song only)" if game else ""} - {name}')
 
             try:
                 if args.render_only:
-                    print('  rendered', clip('new').stat().st_size, clip('old').stat().st_size)
+                    print('  rendered', clip(value).stat().st_size, clip(old).stat().st_size)
                     continue
-                play(clip('new'), f'NEW {new} - {name}')
+                show(value)
                 while True:
-                    c = input('  y=good  n=bad  r=replay  g=game audio  o=play old  s=skip  q=quit: ').strip().lower()
-                    if c == 'r':
-                        play(clip('new'), f'NEW {new} - {name}')
+                    pending = '' if value == saved else f' [unsaved {value}, saved {saved}]'
+                    c = input(f'  {value} ms{pending}  y=good n=bad r=replay g=game o=old '
+                              '+/-[ms]=nudge w=save s=skip q=quit: ').strip().lower()
+                    step = nudge_step(c)
+                    if step is not None:
+                        value += step
+                        show(value)
+                    elif c == 'r':
+                        show(value)
                     elif c == 'g':
-                        play(clip('game'), f'NEW {new} (song only) - {name}')
+                        show(value, game=True)
                     elif c == 'o':
-                        play(clip('old'), f'OLD {old} - {name}')
+                        show(old)
+                    elif c == 'w':
+                        if value == saved:
+                            print('  nothing to save')
+                            continue
+                        try:
+                            if session is None:
+                                session = backup_tools.BackupSession(
+                                    args.backup_root, 'review-' + backup_tools.new_run_id())
+                            save_offset(r['folder'], value, session)
+                        except (OSError, RuntimeError) as e:
+                            print('  NOT SAVED:', e)
+                            continue
+                        saved = value
+                        print(f'  saved {value}. Undo: python restore_backup.py "{session.run_dir}" --apply')
                     elif c in ('y', 'n'):
+                        if value != saved:
+                            print('  unsaved nudge: press w to save it, or s to drop it')
+                            continue
                         header = not RESULTS.exists()
                         with RESULTS.open('a', newline='', encoding='utf-8') as fh:
                             w = csv.writer(fh)
                             if header:
                                 w.writerow(['verdict', 'old_ms', 'new_ms', 'folder'])
-                            w.writerow(['good' if c == 'y' else 'bad', r['before'], new, r['folder']])
+                            w.writerow(['good' if c == 'y' else 'bad', r['before'], saved, r['folder']])
                         break
                     elif c == 's':
                         break

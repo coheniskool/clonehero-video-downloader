@@ -178,6 +178,9 @@ def apply(song_folder, dry_run: bool = False, run_ctx: RunContext | None = None)
             and not (existing % 64 == 0 and existing % 100 != 0)):
         decision = sync_policy.WriteDecision(False, None, "held_handset_large_delta",
                                              f"existing {existing} looks hand-set; change of {abs(off - existing):.0f} ms held for review")
+    if decision.write and existing is not None and meta.get("manual_offset_ms") == existing:
+        decision = sync_policy.WriteDecision(False, None, "held_manual",
+                                             f"existing {existing} was set by hand in the review tool")
     res["decision"] = decision
     res["status"] = decision.status
 

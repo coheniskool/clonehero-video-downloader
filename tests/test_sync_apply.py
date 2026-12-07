@@ -153,3 +153,11 @@ def test_missing_reference_audio_is_reported_not_crash(tmp_path, song):
     (f / "song.wav").unlink()
     r = sync_apply.apply(f, True, ctx(tmp_path))
     assert r["status"] in ("no_reference_audio", "error") and not r["written"]
+
+
+def test_resync_never_overwrites_a_hand_nudged_value(tmp_path, song):
+    f = make_folder(tmp_path, song, 1500, ini=INI + b"video_start_time = 1700\r\n")
+    (f / "video_meta.json").write_text(json.dumps({"manual_offset_ms": 1700}), encoding="utf-8")
+    r = sync_apply.apply(f, False, ctx(tmp_path))
+    assert not r["written"] and r["status"] == "held_manual"
+    assert b"video_start_time = 1700" in (f / "song.ini").read_bytes()
