@@ -122,45 +122,38 @@ def screen_duration(video_dur, song_dur):
 	return "pass", delta
 
 
-def screen_metadata(candidate, song_info) -> ScreenResult:
-	title = candidate.get("title") or ""
-	channel = candidate.get("channel") or ""
-	title_n, channel_n = normalize(title), normalize(channel)
-	desc_n = normalize(candidate.get("description") or "")
-	own = _own_text(song_info)
-	artist_n = normalize(song_info.get("artist"))
-	reasons, hard, edition = [], False, False
+def _hard_reject_reasons(title, title_n, channel_n, desc_n, owned, own):
+	"""Tier 1 hard rejects: game/lyric/cover keywords, difficulty terms, game mentions in the description.
 
-	def owned(kw):
-		return _has(own, normalize(kw))
-
-	# tier 1 hard rejects (title or channel)
+	Returns (reasons, desc_rock_band_soft); any reason means a hard reject."""
+	reasons = []
 	for kw in HARD_KEYWORDS:
 		k = normalize(kw)
 		in_channel = kw not in TITLE_ONLY_KEYWORDS and _has(channel_n, k)
 		if (_has(title_n, k) or in_channel) and not owned(kw):
-			hard = True
 			reasons.append(f"hard keyword: {kw}")
 	for m in _DIFFICULTY_RE.finditer(title):
 		word = normalize(m.group(0))
 		if not any(_has(own, w) for w in word.split()):
-			hard = True
 			reasons.append(f"difficulty term: {m.group(0).strip()}")
-	for kw in DESCRIPTION_KEYWORDS:
-		if _has(desc_n, kw) and not owned(kw):
-			hard = True
-			reasons.append(f"description mentions: {kw}")
-	desc_rock_band_soft = False
-	if not owned("rock band"):
-		m = _DESC_ROCK_BAND_GAME_RE.search(desc_n)
-		if m:
-			hard = True
-			reasons.append(f"description mentions: {m.group(0)}")
-		elif _DESC_ROCK_BAND_RE.search(desc_n):
-			desc_rock_band_soft = True
+	desc_reasons, desc_rock_band_soft = _description_reasons(desc_n, owned)
+	return reasons + desc_reasons, desc_rock_band_soft
 
-	official_video = _has(title_n, "official video") or _has(title_n, "official music video")
-	live_soft = False
+
+def _description_reasons(desc_n, owned):
+	"""Unambiguous game/karaoke mentions in the description. Returns (hard reasons, rock_band_soft)."""
+	reasons = [f"description mentions: {kw}" for kw in DESCRIPTION_KEYWORDS if _has(desc_n, kw) and not owned(kw)]
+	if owned("rock band"):
+		return reasons, False
+	m = _DESC_ROCK_BAND_GAME_RE.search(desc_n)
+	if m:
+		return reasons + [f"description mentions: {m.group(0)}"], False
+	return reasons, bool(_DESC_ROCK_BAND_RE.search(desc_n))
+
+
+def _performance_reasons(title, title_n, official_video, owned):
+	"""A different performance/recording (live, cover, remix...). Returns (hard reasons, live_soft)."""
+	reasons, live_soft = [], False
 	for kw in PERFORMANCE_KEYWORDS:
 		if not _has(title_n, kw) or owned(kw):
 			continue
@@ -169,11 +162,75 @@ def screen_metadata(candidate, song_info) -> ScreenResult:
 		if kw == "live" and official_video:
 			live_soft = True
 			continue
-		hard = True
 		reasons.append(f"performance keyword: {kw}")
 	if _VENUE_RE.search(title) and not owned("live"):
-		hard = True
 		reasons.append("performance keyword: @ venue")
+	return reasons, live_soft
+
+
+def _soft_penalties(title_n, owned):
+	"""Title-only soft penalties, each at most once; "official audio" and "audio" not stacked.
+
+	Returns (score change, reasons, edition_flag)."""
+	delta, reasons, edition, audio_done = 0, [], False, False
+	for kw, pen, ed in SOFT_KEYWORDS:
+		is_audio = kw in ("official audio", "audio")
+		if is_audio and audio_done:
+			continue
+		if _has(title_n, kw) and not owned(kw):
+			audio_done = audio_done or is_audio
+			delta += pen
+			reasons.append(f"{kw} ({pen})")
+			edition = edition or ed
+	return delta, reasons, edition
+
+
+def _channel_bonuses(candidate, channel, channel_n, artist_n, official_video):
+	"""Channel trust and official-video bonuses. Returns (score change, reasons)."""
+	delta, reasons = 0, []
+	chan_core = re.sub(r"\b(?:vevo|official)\b", " ", channel_n)
+	chan_core = re.sub(r"\s+", " ", chan_core).strip()
+	if artist_n and chan_core and SequenceMatcher(None, chan_core, artist_n).ratio() >= 0.85:
+		delta += 20
+		reasons.append("channel matches artist (+20)")
+	if channel_n.replace(" ", "").endswith("vevo"):
+		delta += 20
+		reasons.append("VEVO channel (+20)")
+	if candidate.get("channel_is_verified"):
+		delta += 10
+		reasons.append("verified channel (+10)")
+	if re.search(r"-\s*topic\s*$", channel.casefold()):
+		delta -= 15
+		reasons.append("Topic channel (-15)")
+	if official_video:
+		delta += 20
+		reasons.append("official video (+20)")
+	return delta, reasons
+
+
+def _verdict(hard, check, score):
+	if hard:
+		return "reject"
+	if check == "soft" or score < PASS_SCORE:
+		return "suspect"
+	return "pass"
+
+
+def screen_metadata(candidate, song_info) -> ScreenResult:
+	title = candidate.get("title") or ""
+	channel = candidate.get("channel") or ""
+	title_n, channel_n = normalize(title), normalize(channel)
+	desc_n = normalize(candidate.get("description") or "")
+	own = _own_text(song_info)
+
+	def owned(kw):
+		return _has(own, normalize(kw))
+
+	official_video = _has(title_n, "official video") or _has(title_n, "official music video")
+	hard_reasons, desc_rock_band_soft = _hard_reject_reasons(title, title_n, channel_n, desc_n, owned, own)
+	perf_reasons, live_soft = _performance_reasons(title, title_n, official_video, owned)
+	reasons = hard_reasons + perf_reasons
+	hard = bool(reasons)
 
 	score = _base_score(title, song_info.get("artist"), song_info.get("name"))
 	if live_soft:
@@ -182,38 +239,11 @@ def screen_metadata(candidate, song_info) -> ScreenResult:
 	if desc_rock_band_soft:
 		score += DESC_ROCK_BAND_PENALTY
 		reasons.append(f"description mentions rock band ({DESC_ROCK_BAND_PENALTY})")
-
-	# soft penalties (title only, each at most once; "official audio" and "audio" not stacked)
-	audio_done = False
-	for kw, pen, ed in SOFT_KEYWORDS:
-		if kw in ("official audio", "audio"):
-			if audio_done:
-				continue
-		if _has(title_n, kw) and not owned(kw):
-			if kw in ("official audio", "audio"):
-				audio_done = True
-			score += pen
-			reasons.append(f"{kw} ({pen})")
-			edition = edition or ed
-
-	# bonuses
-	chan_core = re.sub(r"\b(?:vevo|official)\b", " ", channel_n)
-	chan_core = re.sub(r"\s+", " ", chan_core).strip()
-	if artist_n and chan_core and SequenceMatcher(None, chan_core, artist_n).ratio() >= 0.85:
-		score += 20
-		reasons.append("channel matches artist (+20)")
-	if channel_n.replace(" ", "").endswith("vevo"):
-		score += 20
-		reasons.append("VEVO channel (+20)")
-	if candidate.get("channel_is_verified"):
-		score += 10
-		reasons.append("verified channel (+10)")
-	if re.search(r"-\s*topic\s*$", channel.casefold()):
-		score -= 15
-		reasons.append("Topic channel (-15)")
-	if official_video:
-		score += 20
-		reasons.append("official video (+20)")
+	soft_delta, soft_reasons, edition = _soft_penalties(title_n, owned)
+	bonus, bonus_reasons = _channel_bonuses(candidate, channel, channel_n, normalize(song_info.get("artist")),
+	                                        official_video)
+	score += soft_delta + bonus
+	reasons += soft_reasons + bonus_reasons
 
 	# tier 2
 	check, delta = screen_duration(candidate.get("duration"), _song_dur_s(song_info))
@@ -225,13 +255,7 @@ def screen_metadata(candidate, song_info) -> ScreenResult:
 		reasons.append(f"duration delta {delta:+.0f}s suspect (-20)")
 
 	score = max(0, min(100, score))
-	if hard:
-		verdict = "reject"
-	elif check == "soft" or score < PASS_SCORE:
-		verdict = "suspect"
-	else:
-		verdict = "pass"
-	return ScreenResult(verdict, score, reasons, hard, check, edition)
+	return ScreenResult(_verdict(hard, check, score), score, reasons, hard, check, edition)
 
 
 def rank_candidates(candidates, song_info, drop_rejected=True):
