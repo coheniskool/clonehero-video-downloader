@@ -1,0 +1,25 @@
+--- stdout ---
+
+[1/1] Nudge Me
+  before -4000  ->  now -900
+  drums chart, preview starts at 4.0s
+  -900 ms  y=good n=bad r=replay g=game o=old +/-[ms]=nudge w=save s=skip q=quit: <-5000>
+  -5900 ms [unsaved -5900, saved -900]  y=good n=bad r=replay g=game o=old +/-[ms]=nudge w=save s=skip q=quit: <y>
+  unsaved nudge: press w to save it, or s to drop it
+  -5900 ms [unsaved -5900, saved -900]  y=good n=bad r=replay g=game o=old +/-[ms]=nudge w=save s=skip q=quit: <w>
+  saved -5900. Undo: python restore_backup.py "BACKUPS/review-1" --apply
+  -5900 ms  y=good n=bad r=replay g=game o=old +/-[ms]=nudge w=save s=skip q=quit: <y>
+
+Verdicts saved to <RESULTS>
+--- calls ---
+load_written ['Nudge', 'Other']
+render Nudge Me offset=-900 start=4.000 game=False part=drums
+play '-900 ms - Nudge Me'
+render Nudge Me offset=-5900 start=5.900 game=False part=drums
+play '-5900 ms - Nudge Me'
+BackupSession B:/bk review
+save Nudge Me -5900
+--- results ---
+verdict,old_ms,new_ms,folder
+old,1,2,x
+good,-4000,-5900,L:/Songs/Nudge Me

@@ -1,0 +1,69 @@
+--- stdout ---
+
+[1/6] Broken Song
+  FAILED to read song: notes.chart unreadable
+
+[2/6] Nudge Me
+  before -1000  ->  now -900
+  guitar chart, preview starts at 9.5s
+  -900 ms  y=good n=bad r=replay g=game o=old +/-[ms]=nudge w=save s=skip q=quit: <+>
+  -800 ms [unsaved -800, saved -900]  y=good n=bad r=replay g=game o=old +/-[ms]=nudge w=save s=skip q=quit: <-50>
+  -850 ms [unsaved -850, saved -900]  y=good n=bad r=replay g=game o=old +/-[ms]=nudge w=save s=skip q=quit: <r>
+  -850 ms [unsaved -850, saved -900]  y=good n=bad r=replay g=game o=old +/-[ms]=nudge w=save s=skip q=quit: <g>
+  -850 ms [unsaved -850, saved -900]  y=good n=bad r=replay g=game o=old +/-[ms]=nudge w=save s=skip q=quit: <o>
+  -850 ms [unsaved -850, saved -900]  y=good n=bad r=replay g=game o=old +/-[ms]=nudge w=save s=skip q=quit: <x>
+  -850 ms [unsaved -850, saved -900]  y=good n=bad r=replay g=game o=old +/-[ms]=nudge w=save s=skip q=quit: <y>
+  unsaved nudge: press w to save it, or s to drop it
+  -850 ms [unsaved -850, saved -900]  y=good n=bad r=replay g=game o=old +/-[ms]=nudge w=save s=skip q=quit: <w>
+  saved -850. Undo: python restore_backup.py "BACKUPS/review-1" --apply
+  -850 ms  y=good n=bad r=replay g=game o=old +/-[ms]=nudge w=save s=skip q=quit: <w>
+  nothing to save
+  -850 ms  y=good n=bad r=replay g=game o=old +/-[ms]=nudge w=save s=skip q=quit: <y>
+
+[3/6] Save Fails
+  before 0  ->  now 250
+  guitar chart, preview starts at 9.5s
+  250 ms  y=good n=bad r=replay g=game o=old +/-[ms]=nudge w=save s=skip q=quit: <w>
+  nothing to save
+  250 ms  y=good n=bad r=replay g=game o=old +/-[ms]=nudge w=save s=skip q=quit: <+>
+  350 ms [unsaved 350, saved 250]  y=good n=bad r=replay g=game o=old +/-[ms]=nudge w=save s=skip q=quit: <w>
+  NOT SAVED: disk is read-only
+  350 ms [unsaved 350, saved 250]  y=good n=bad r=replay g=game o=old +/-[ms]=nudge w=save s=skip q=quit: <s>
+
+[4/6] Bad One
+  before None  ->  now 120
+  guitar chart, preview starts at 9.5s
+  120 ms  y=good n=bad r=replay g=game o=old +/-[ms]=nudge w=save s=skip q=quit: <n>
+
+[5/6] Quit Here
+  before 50  ->  now 60
+  guitar chart, preview starts at 9.5s
+  60 ms  y=good n=bad r=replay g=game o=old +/-[ms]=nudge w=save s=skip q=quit: <q>
+--- calls ---
+load_written ['Discord (EuroChaos', 'Blue Water Dance', 'You Give Love a Bad Name (RB3', 'The Last Sound', 'Freezepop - Doppel', 'A Bullet in the Head', 'At The Door (3-UP)', 'You Will Leave a Mark']
+render Nudge Me offset=-900 start=9.500 game=False part=guitar
+play '-900 ms - Nudge Me'
+render Nudge Me offset=-800 start=9.500 game=False part=guitar
+play '-800 ms - Nudge Me'
+render Nudge Me offset=-850 start=9.500 game=False part=guitar
+play '-850 ms - Nudge Me'
+play '-850 ms - Nudge Me'
+render Nudge Me offset=-850 start=9.500 game=True part=guitar
+play '-850 ms (song only) - Nudge Me'
+render Nudge Me offset=-1000 start=9.500 game=False part=guitar
+play '-1000 ms - Nudge Me'
+BackupSession M:\_ch_sync_backups review
+save Nudge Me -850
+render Save Fails offset=250 start=9.500 game=False part=guitar
+play '250 ms - Save Fails'
+render Save Fails offset=350 start=9.500 game=False part=guitar
+play '350 ms - Save Fails'
+save Save Fails 350
+render Bad One offset=120 start=9.500 game=False part=guitar
+play '120 ms - Bad One'
+render Quit Here offset=60 start=9.500 game=False part=guitar
+play '60 ms - Quit Here'
+--- results ---
+verdict,old_ms,new_ms,folder
+good,-1000,-850,L:/Songs/Nudge Me
+bad,,120,L:/Songs/Bad One

@@ -147,97 +147,140 @@ def play(clip, title):
     subprocess.run(['ffplay', '-v', 'error', '-autoexit', '-window_title', title, str(clip)])
 
 
-def main():
+def parse_args(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument('names', nargs='*')
     ap.add_argument('--render-only', action='store_true', help='build every preview, play nothing')
     ap.add_argument('--at', type=float, help='song time in seconds to start the preview')
     ap.add_argument('--part', choices=['guitar', 'drums', 'bass', 'keys'], help='which chart part to show')
     ap.add_argument('--backup-root', default=BACKUP_ROOT, help='where `w` backs up before writing')
-    args = ap.parse_args()
-    session = None
+    return ap.parse_args(argv)
+
+
+class Previews:
+    """Rendered preview clips for one song, cached by (offset, song-only audio)."""
+
+    def __init__(self, row, tmp, index, start, notes, part, name):
+        self.row, self.tmp, self.index, self.start = row, tmp, index, start
+        self.notes, self.part, self.name = notes, part, name
+        self.clips = {}
+
+    def clip(self, offset, game=False):
+        if (offset, game) not in self.clips:
+            out = Path(self.tmp) / f'{self.index}-{len(self.clips)}.mp4'
+            # a large negative nudge needs a later start, so the video is not read before 0:00
+            render(self.row['folder'], offset, max(self.start, -offset / 1000), out, self.notes, self.part,
+                   game_audio=game)
+            self.clips[(offset, game)] = out
+        return self.clips[(offset, game)]
+
+    def show(self, offset, game=False):
+        play(self.clip(offset, game), f'{offset} ms{" (song only)" if game else ""} - {self.name}')
+
+
+class Backups:
+    """One backup session for the whole review, opened on the first save."""
+
+    def __init__(self, root):
+        self.root, self.session = root, None
+
+    def save(self, folder, value):
+        if self.session is None:
+            self.session = backup_tools.BackupSession(self.root, 'review-' + backup_tools.new_run_id())
+        save_offset(folder, value, self.session)
+        return self.session.run_dir
+
+
+def _save(row, value, saved, backups):
+    """The `w` key. Returns the value now saved in song.ini."""
+    if value == saved:
+        print('  nothing to save')
+        return saved
+    try:
+        run_dir = backups.save(row['folder'], value)
+    except (OSError, RuntimeError) as e:
+        print('  NOT SAVED:', e)
+        return saved
+    print(f'  saved {value}. Undo: python restore_backup.py "{run_dir}" --apply')
+    return value
+
+
+def _record_verdict(key, row, saved):
+    """Append good/bad for this song to the results CSV."""
+    header = not RESULTS.exists()
+    with RESULTS.open('a', newline='', encoding='utf-8') as fh:
+        w = csv.writer(fh)
+        if header:
+            w.writerow(['verdict', 'old_ms', 'new_ms', 'folder'])
+        w.writerow(['good' if key == 'y' else 'bad', row['before'], saved, row['folder']])
+
+
+def _key_loop(row, value, saved, old, previews, backups):
+    """Handle keys for one song until a verdict, skip or quit. Returns 'quit' to end the review."""
+    replays = {'r': (lambda v: previews.show(v)), 'g': (lambda v: previews.show(v, game=True)),
+               'o': (lambda v: previews.show(old))}
+    while True:
+        pending = '' if value == saved else f' [unsaved {value}, saved {saved}]'
+        c = input(f'  {value} ms{pending}  y=good n=bad r=replay g=game o=old '
+                  '+/-[ms]=nudge w=save s=skip q=quit: ').strip().lower()
+        step = nudge_step(c)
+        if step is not None:
+            value += step
+            previews.show(value)
+            continue
+        if c in replays:
+            replays[c](value)
+            continue
+        if c == 'w':
+            saved = _save(row, value, saved, backups)
+            continue
+        if c in ('y', 'n') and value != saved:
+            print('  unsaved nudge: press w to save it, or s to drop it')
+            continue
+        if c in ('y', 'n'):
+            _record_verdict(c, row, saved)
+            return None
+        if c in ('s', 'q'):
+            return 'quit' if c == 'q' else None
+
+
+def review_song(index, total, row, args, tmp, backups):
+    """Preview one written offset and take the user's keys. Returns 'quit' to end the review."""
+    name = Path(row['folder']).name
+    old = row['before'] or 0
+    try:
+        saved = sync_apply.read_existing_offset(Path(row['folder']) / 'song.ini')
+        saved = row['after'] if saved is None else saved
+        part, notes = load_notes(row['folder'], args.part)
+    except Exception as e:  # noqa: BLE001 - one bad song must not end the review
+        print(f'\n[{index}/{total}] {name}\n  FAILED to read song:', e)
+        return None
+    # same song passage for old and new, late enough that neither needs video before 0:00
+    wanted = args.at if args.at is not None else notes[0][0] - 3
+    start = max(wanted, 0.0, -min(saved, old) / 1000)
+    print(f"\n[{index}/{total}] {name}\n  before {row['before']}  ->  now {saved}")
+    print(f'  {part} chart, preview starts at {start:.1f}s')
+    previews = Previews(row, tmp, index, start, notes, part, name)
+    try:
+        if args.render_only:
+            print('  rendered', previews.clip(saved).stat().st_size, previews.clip(old).stat().st_size)
+            return None
+        previews.show(saved)
+        return _key_loop(row, saved, saved, old, previews, backups)
+    except RuntimeError as e:
+        print('  FAILED:', e)
+        return None
+
+
+def main():
+    args = parse_args()
     sys.stdout.reconfigure(encoding='utf-8', errors='replace')
     songs = load_written(args.names or DEFAULT)
+    backups = Backups(args.backup_root)
     with tempfile.TemporaryDirectory(prefix='ch-review-') as tmp:
         for i, r in enumerate(songs, 1):
-            name = Path(r['folder']).name
-            old = r['before'] or 0
-            try:
-                saved = sync_apply.read_existing_offset(Path(r['folder']) / 'song.ini')
-                saved = r['after'] if saved is None else saved
-                part, notes = load_notes(r['folder'], args.part)
-            except Exception as e:  # noqa: BLE001 - one bad song must not end the review
-                print(f'\n[{i}/{len(songs)}] {name}\n  FAILED to read song:', e)
-                continue
-            value = saved
-            # same song passage for old and new, late enough that neither needs video before 0:00
-            wanted = args.at if args.at is not None else notes[0][0] - 3
-            start = max(wanted, 0.0, -min(value, old) / 1000)
-            print(f"\n[{i}/{len(songs)}] {name}\n  before {r['before']}  ->  now {saved}")
-            print(f'  {part} chart, preview starts at {start:.1f}s')
-            clips = {}
-
-            def clip(offset, game=False):
-                if (offset, game) not in clips:
-                    out = Path(tmp) / f'{i}-{len(clips)}.mp4'
-                    # a large negative nudge needs a later start, so the video is not read before 0:00
-                    render(r['folder'], offset, max(start, -offset / 1000), out, notes, part, game_audio=game)
-                    clips[(offset, game)] = out
-                return clips[(offset, game)]
-
-            def show(offset, game=False):
-                play(clip(offset, game), f'{offset} ms{" (song only)" if game else ""} - {name}')
-
-            try:
-                if args.render_only:
-                    print('  rendered', clip(value).stat().st_size, clip(old).stat().st_size)
-                    continue
-                show(value)
-                while True:
-                    pending = '' if value == saved else f' [unsaved {value}, saved {saved}]'
-                    c = input(f'  {value} ms{pending}  y=good n=bad r=replay g=game o=old '
-                              '+/-[ms]=nudge w=save s=skip q=quit: ').strip().lower()
-                    step = nudge_step(c)
-                    if step is not None:
-                        value += step
-                        show(value)
-                    elif c == 'r':
-                        show(value)
-                    elif c == 'g':
-                        show(value, game=True)
-                    elif c == 'o':
-                        show(old)
-                    elif c == 'w':
-                        if value == saved:
-                            print('  nothing to save')
-                            continue
-                        try:
-                            if session is None:
-                                session = backup_tools.BackupSession(
-                                    args.backup_root, 'review-' + backup_tools.new_run_id())
-                            save_offset(r['folder'], value, session)
-                        except (OSError, RuntimeError) as e:
-                            print('  NOT SAVED:', e)
-                            continue
-                        saved = value
-                        print(f'  saved {value}. Undo: python restore_backup.py "{session.run_dir}" --apply')
-                    elif c in ('y', 'n'):
-                        if value != saved:
-                            print('  unsaved nudge: press w to save it, or s to drop it')
-                            continue
-                        header = not RESULTS.exists()
-                        with RESULTS.open('a', newline='', encoding='utf-8') as fh:
-                            w = csv.writer(fh)
-                            if header:
-                                w.writerow(['verdict', 'old_ms', 'new_ms', 'folder'])
-                            w.writerow(['good' if c == 'y' else 'bad', r['before'], saved, r['folder']])
-                        break
-                    elif c == 's':
-                        break
-                    elif c == 'q':
-                        return
-            except RuntimeError as e:
-                print('  FAILED:', e)
+            if review_song(i, len(songs), r, args, tmp, backups) == 'quit':
+                return
     if RESULTS.exists() and not args.render_only:
         print(f'\nVerdicts saved to {RESULTS}')
 
