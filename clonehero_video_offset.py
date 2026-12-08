@@ -16,6 +16,7 @@ from pathlib import Path
 import logging
 from logging.handlers import RotatingFileHandler
 from audio_offset_finder.audio_offset_finder import find_offset_between_files
+from sheet_lookup import normalize_lookup_value
 
 handler = RotatingFileHandler('clonehero_offset.log', maxBytes=1_000_000, backupCount=5)
 logging.basicConfig(level=logging.INFO, handlers=[handler], format='%(asctime)s - %(levelname)s - %(message)s')
@@ -138,13 +139,9 @@ def scan_song_folder_chart_names(song_dir):
     return {'status': 'ok', 'detail': f'{ini_file.name}, {chart_file.name}'}
 
 
-#Duplicated from CH-VideoScript.py's normalize_lookup_value() rather than
-#imported, to avoid a circular import (CH-VideoScript.py imports FROM this
-#module). Keep in sync if that logic ever changes.
-def _normalize_for_match(value):
-    if value is None:
-        return ''
-    return re.sub(r'[^a-z0-9]+', ' ', str(value).strip().lower()).strip()
+#Shared with CH-VideoScript.py: it now lives in sheet_lookup.py (no circular
+#import), so the two can't drift apart.
+_normalize_for_match = normalize_lookup_value
 
 
 #Both Name AND Artist must independently clear this -- set higher than the
