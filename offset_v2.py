@@ -181,6 +181,48 @@ def _clip(x):
     return np.clip(x, -NORM_CLIP, NORM_CLIP)
 
 
+def _edge_windows(good, best, offset_s, video_dur):
+    """T8: windows that, at the consensus lag, would lie (partly) outside the video (bool array)."""
+    edge = np.zeros(len(good), bool)
+    if video_dur is not None:
+        tol = 2 * FRAME_S
+        for i, r in enumerate(good):
+            t = r['t0'] * FRAME_S + offset_s
+            edge[i] = i not in best and (t < -tol or t + r['wf'] * FRAME_S > video_dur + tol)
+    return edge
+
+
+def _detect_edit(groups, best, lags, strong, t_order, offset_s):
+    """Edit flag: a second cluster with >=2 strong windows >250 ms away, or a strong step change in time."""
+    for g2 in groups:
+        if g2 is best:
+            continue
+        gs = [i for i in g2 if strong[i]]
+        if len(gs) >= 2 and abs(np.median(lags[gs]) - offset_s) > EDIT_DIFF_S:
+            return True
+    strong_in_time = [i for i in t_order if strong[i]]
+    return any(abs(lags[i] - lags[p]) > EDIT_DIFF_S for p, i in zip(strong_in_time, strong_in_time[1:]))
+
+
+def _edit_proposal(groups, lags, rhos, strong, t_order):
+    """With an edit, propose the cluster containing the earliest strong valid window."""
+    first = next((i for i in t_order if strong[i]), t_order[0])
+    grp = next(g2 for g2 in groups if first in g2)
+    return _weighted_median(lags[grp], rhos[grp])
+
+
+def _detect_drift(good, lags, strong, offset_s):
+    """Drift: slope of lag vs window time over strong windows near the main lag. Returns (drift, slope)."""
+    near = [i for i in range(len(good)) if strong[i] and abs(lags[i] - offset_s) <= DRIFT_NEAR_S]
+    if len(near) < 4:
+        return False, None
+    tt = np.array([good[i]['t0'] * FRAME_S for i in near])
+    if tt.max() - tt.min() <= 20:
+        return False, None
+    slope = float(np.polyfit(tt, lags[near] * 1000.0, 1)[0])
+    return abs(slope) > DRIFT_SLOPE_MS_PER_S, slope
+
+
 def _consensus(results, video_dur=None):
     """A5/A6 on search results (valid windows only). Returns dict.
 
@@ -199,50 +241,18 @@ def _consensus(results, video_dur=None):
     best = max(groups, key=lambda g: (len(g), float(rhos[g].sum())))
     offset_s = _weighted_median(lags[best], rhos[best])
     spread_ms = float(np.median(np.abs(lags[best] - np.median(lags[best]))) * 1000)
-    edge = np.zeros(len(good), bool)
-    if video_dur is not None:
-        tol = 2 * FRAME_S
-        for i, r in enumerate(good):
-            t = r['t0'] * FRAME_S + offset_s
-            edge[i] = i not in best and (t < -tol or t + r['wf'] * FRAME_S > video_dur + tol)
+    edge = _edge_windows(good, best, offset_s, video_dur)
     n_valid = n_valid - int(edge.sum())
     f = len(best) / max(n_valid, MIN_VALID_WINDOWS)   # T8: 1 window of 1 is not "all windows agree"
     g = float(np.clip((np.median(rhos[best]) - G_RHO0) / G_RHO_RANGE, 0, 1))
     h = float(np.clip(np.median(margins[best]) / H_MARGIN_RANGE, 0, 1))
     conf = float(f * math.sqrt(g * h))
 
-    # edit flag: second cluster with >=2 strong windows >250 ms away, or a strong step change
     strong = (rhos >= STRONG_RHO) & (margins >= STRONG_MARGIN) & ~edge   # T8: ambiguous peaks are not evidence
-    edit = False
-    for g2 in groups:
-        if g2 is best:
-            continue
-        gs = [i for i in g2 if strong[i]]
-        if len(gs) >= 2 and abs(np.median(lags[gs]) - offset_s) > EDIT_DIFF_S:
-            edit = True
     t_order = np.argsort([good[i]['t0'] for i in range(len(good))])
-    prev = None
-    for i in t_order:
-        if not strong[i]:
-            continue
-        if prev is not None and abs(lags[i] - lags[prev]) > EDIT_DIFF_S:
-            edit = True
-        prev = i
-    prop_s = offset_s
-    if edit:   # proposal = cluster containing the earliest strong valid window
-        first = next((i for i in t_order if strong[i]), t_order[0])
-        grp = next(g2 for g2 in groups if first in g2)
-        prop_s = _weighted_median(lags[grp], rhos[grp])
-
-    # drift: slope of lag vs window time over strong windows near the main lag
-    near = [i for i in range(len(good)) if strong[i] and abs(lags[i] - offset_s) <= DRIFT_NEAR_S]
-    drift = False
-    slope = None
-    if len(near) >= 4:
-        tt = np.array([good[i]['t0'] * FRAME_S for i in near])
-        if tt.max() - tt.min() > 20:
-            slope = float(np.polyfit(tt, lags[near] * 1000.0, 1)[0])
-            drift = abs(slope) > DRIFT_SLOPE_MS_PER_S
+    edit = _detect_edit(groups, best, lags, strong, t_order, offset_s)
+    prop_s = _edit_proposal(groups, lags, rhos, strong, t_order) if edit else offset_s
+    drift, slope = _detect_drift(good, lags, strong, offset_s)
     return dict(conf=conf, n_valid=n_valid, n_cluster=len(best), offset_s=prop_s, n_edge=int(edge.sum()),
                 main_offset_s=offset_s, spread_ms=spread_ms, edit=edit, drift=drift,
                 slope_ms_per_s=slope, cluster_idx=best,
@@ -360,13 +370,21 @@ def estimate_from_features(f, song_dur=None, video_dur=None):
     if cons.get('slope_ms_per_s') is not None:
         out['drift_slope_ms_per_s'] = cons['slope_ms_per_s']
 
-    nv = cons['n_valid']
-    majority = cons['n_cluster'] >= max(MAJORITY_MIN, math.ceil(MAJORITY_FRAC * nv))
+    majority = cons['n_cluster'] >= max(MAJORITY_MIN, math.ceil(MAJORITY_FRAC * cons['n_valid']))
+    flags += _result_flags(cons, majority, off_ms, song_dur, video_dur)
+    out['status'] = _result_status(cons, majority, flags, wide)
+    out['flags'] = flags
+    return out
+
+
+def _result_flags(cons, majority, off_ms, song_dur, video_dur):
+    """Structural flags (edit/drift/low information/no majority) and the A8 sanity bound."""
+    flags = []
     if cons['edit']:
         flags.append('edit_suspected')
     if cons['drift']:
         flags.append('drift_suspected')
-    if nv < MIN_VALID_WINDOWS:
+    if cons['n_valid'] < MIN_VALID_WINDOWS:
         flags.append('low_information')
     if not majority:
         flags.append('no_majority')
@@ -374,18 +392,18 @@ def estimate_from_features(f, song_dur=None, video_dur=None):
     if (off_ms < SANITY_LAG_MIN_MS or off_ms > (video_dur * 1000 - SANITY_VIDEO_TAIL_MS)
             or off_ms > (video_dur - song_dur) * 1000 + SANITY_SLACK_MS):
         flags.append('implausible_magnitude')
+    return flags
 
+
+def _result_status(cons, majority, flags, wide):
+    """reject below CONF_REVIEW; ok only when confident, majority, tight and unflagged; else review."""
     conf = cons['conf']
     if conf < CONF_REVIEW:
-        status = 'reject'
-    elif (conf >= CONF_ACCEPT and majority and cons['spread_ms'] <= SPREAD_OK_MS
-          and not (set(flags) - {'wide_search'}) and not wide):
-        status = 'ok'
-    else:
-        status = 'review'
-    out['status'] = status
-    out['flags'] = flags
-    return out
+        return 'reject'
+    if (conf >= CONF_ACCEPT and majority and cons['spread_ms'] <= SPREAD_OK_MS
+            and not (set(flags) - {'wide_search'}) and not wide):
+        return 'ok'
+    return 'review'
 
 
 # ---------------------------------------------------------------- ffmpeg I/O
