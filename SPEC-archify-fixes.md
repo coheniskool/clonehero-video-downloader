@@ -107,9 +107,10 @@ guidance applies: "if the branching is inherent, keep it rather than splitting a
 - [x] `eval_offset` / `eval_screen` reports are byte-identical before and after.
 - [x] `radon cc`: no function anywhere in the repo is at CC >= 25.
 - [x] `CH-VideoScript.py` is under 1500 lines (1,450).
-- [ ] Re-run Archify on your machine (add `**/.cache/**` to its excludes) and redraw the diagram from
-      `docs/architecture/architecture.archify.json`. Expected: the 11 warnings gone, the 21 kept info
-      findings still listed, plus 4 new small modules on the diagram.
+- [x] Re-run Archify with `**/.cache/**` excluded (`docs/architecture/archify-config.json`) and redraw
+      the diagram from `docs/architecture/architecture.archify.json`. Result: 0 errors, 0 warnings,
+      21 info (the kept list); 0 unmapped modules, 0 findings off the diagram. The IR now has current
+      line numbers, the 4 new modules, and a "Maintenance scripts" box.
 
 ## 7. Results
 
