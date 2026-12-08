@@ -615,23 +615,87 @@ def apply_audio_offset(song_folder: str, dry_run: bool = False, run_ctx=None) ->
     re-encode, never-overwrite policy, backup + byte-level ini patch. The v1 code below is the fallback.
     """
     if USE_SYNC_V2:
-        result = sync_apply.apply(song_folder, dry_run, run_ctx or (None if dry_run else sync_apply.default_run_ctx()))
-        decision = result.get("decision")
-        if dry_run and decision is not None:
-            print(f"  [dry-run] v2 offset {result.get('offset_ms')} conf={result.get('confidence', 0):.2f}: "
-                  f"{decision.status} ({decision.reason}) -- not written.")
-        elif result.get("written"):
-            print(f"  Offset v2 written for {Path(song_folder).name} (confidence={result.get('confidence', 0):.2f}).")
-        elif decision is not None:
-            print(f"  Offset v2 not written: {decision.status} ({decision.reason}).")
-        return bool(result.get("written"))
-
-    if not OFFSET_SUPPORT:
+        return _apply_offset_v2(song_folder, dry_run, run_ctx)
+    if not OFFSET_SUPPORT or is_offset_settled(song_folder):
         return False
+    return _apply_offset_v1(song_folder, dry_run)
 
-    if is_offset_settled(song_folder):
+
+def _apply_offset_v2(song_folder: str, dry_run: bool, run_ctx) -> bool:
+    """Offset v2 via sync_apply: report what it decided, True if it wrote."""
+    result = sync_apply.apply(song_folder, dry_run, run_ctx or (None if dry_run else sync_apply.default_run_ctx()))
+    decision = result.get("decision")
+    if dry_run and decision is not None:
+        print(f"  [dry-run] v2 offset {result.get('offset_ms')} conf={result.get('confidence', 0):.2f}: "
+              f"{decision.status} ({decision.reason}) -- not written.")
+    elif result.get("written"):
+        print(f"  Offset v2 written for {Path(song_folder).name} (confidence={result.get('confidence', 0):.2f}).")
+    elif decision is not None:
+        print(f"  Offset v2 not written: {decision.status} ({decision.reason}).")
+    return bool(result.get("written"))
+
+
+def _record_offset(song_folder: str, dry_run: bool, offset_ms: int, confidence: float, status: str) -> None:
+    """Persist an offset attempt to video_meta.json (never in a dry run)."""
+    if not dry_run:
+        save_offset_metadata(song_folder, offset_ms=offset_ms, confidence=confidence, status=status)
+
+
+def _ensure_constant_frame_rate(song_folder: str, video_path: Path, dry_run: bool) -> bool:
+    """Re-encode a variable-frame-rate video to CFR (v1 only). False if that was needed and failed."""
+    if not probe_frame_rate(video_path):
+        return True
+    if dry_run:
+        print(f"  [dry-run] Variable frame rate detected in {video_path.name}; would re-encode to constant frame rate (skipped).")
+        return True
+    print(f"  Variable frame rate detected in {video_path.name}; re-encoding to constant frame rate...")
+    if not reencode_to_cfr(video_path):
+        print(f"  Skipping offset detection: CFR re-encode failed for {video_path.name}")
+        save_offset_metadata(song_folder, offset_ms=0, confidence=0.0, status="error")
         return False
+    print(f"  Re-encoded {video_path.name} to constant frame rate.")
+    return True
 
+
+def _song_length_ms(folder: Path) -> int | None:
+    """song.ini's song_length in ms, or None if missing/unparseable."""
+    ini_path = find_song_ini(folder)
+    fields = read_song_ini_fields(ini_path, ('song_length',)) if ini_path else {}
+    try:
+        return int(fields.get('song_length')) if fields.get('song_length') else None
+    except ValueError:
+        return None
+
+
+def _v1_offset_rejection(song_folder: str, folder: Path, offset_ms: int, confidence: float):
+    """(status, message) if a confident-looking v1 offset still can't be trusted, else None."""
+    #Sanity-check the magnitude before trusting a confident-looking result --
+    #real evidence (2026-07-14): three songs computed offsets of 60-90% of
+    #their own song length, at confidences (3.3-6.2) that otherwise clear the
+    #acceptance threshold. Recomputing from scratch gave byte-identical
+    #results, so this is a deterministic but spurious cross-correlation
+    #match, not noise.
+    song_length_ms = _song_length_ms(folder)
+    if not is_offset_magnitude_plausible(offset_ms, song_length_ms):
+        return "implausible_magnitude", (
+            f"  Skipping offset detection: computed offset {offset_ms}ms is implausibly large "
+            f"relative to song length {song_length_ms}ms (confidence={confidence:.2f}) -- needs manual review"
+        )
+
+    #Real evidence: "2024 Remaster" and "4K Film Restored" videos were both
+    #in this implausible-magnitude set -- a re-edit/remaster is very likely
+    #re-timed from the release the chart's own audio was built against.
+    edition_flag = load_edition_flag(song_folder)
+    if edition_flag:
+        return "edition_mismatch_risk", (
+            f"  Skipping offset detection: downloaded video title suggests a '{edition_flag}' edition "
+            f"-- may not time-align with the chart's audio, needs manual review"
+        )
+    return None
+
+
+def _apply_offset_v1(song_folder: str, dry_run: bool) -> bool:
+    """v1 fallback: CFR re-encode if needed, cross-correlate, guardrails, patch song.ini."""
     folder = Path(song_folder)
     video_path = find_video_file(folder)
     if video_path is None:
@@ -640,84 +704,44 @@ def apply_audio_offset(song_folder: str, dry_run: bool = False, run_ctx=None) ->
     audio_path = find_song_audio(folder)
     if audio_path is None:
         print(f"  Skipping offset detection: no usable full-mix audio found in {folder.name}")
-        if not dry_run:
-            save_offset_metadata(song_folder, offset_ms=0, confidence=0.0, status="no_reference_audio")
+        _record_offset(song_folder, dry_run, 0, 0.0, "no_reference_audio")
         return False
 
-    if probe_frame_rate(video_path):
-        if dry_run:
-            print(f"  [dry-run] Variable frame rate detected in {video_path.name}; would re-encode to constant frame rate (skipped).")
-        else:
-            print(f"  Variable frame rate detected in {video_path.name}; re-encoding to constant frame rate...")
-            if not reencode_to_cfr(video_path):
-                print(f"  Skipping offset detection: CFR re-encode failed for {video_path.name}")
-                save_offset_metadata(song_folder, offset_ms=0, confidence=0.0, status="error")
-                return False
-            print(f"  Re-encoded {video_path.name} to constant frame rate.")
+    if not _ensure_constant_frame_rate(song_folder, video_path, dry_run):
+        return False
 
     temp_wav = folder / "_offset_temp.wav"
     try:
         if not extract_audio(video_path, temp_wav):
             print(f"  Skipping offset detection: ffmpeg could not extract audio from {video_path.name}")
-            if not dry_run:
-                save_offset_metadata(song_folder, offset_ms=0, confidence=0.0, status="error")
+            _record_offset(song_folder, dry_run, 0, 0.0, "error")
             return False
 
         result = compute_offset(audio_path, temp_wav)
+        offset_ms, confidence = result["offset_ms"], result["confidence_ratio"]
         if result["status"] != "ok":
-            print(f"  Skipping offset detection: {result['status']} (confidence={result['confidence_ratio']:.2f})")
-            if not dry_run:
-                save_offset_metadata(song_folder, offset_ms=result["offset_ms"], confidence=result["confidence_ratio"], status=result["status"])
+            print(f"  Skipping offset detection: {result['status']} (confidence={confidence:.2f})")
+            _record_offset(song_folder, dry_run, offset_ms, confidence, result["status"])
             return False
 
-        offset_ms = result["offset_ms"]
-
-        #Sanity-check the magnitude before trusting a confident-looking result --
-        #real evidence (2026-07-14): three songs computed offsets of 60-90% of
-        #their own song length, at confidences (3.3-6.2) that otherwise clear the
-        #acceptance threshold. Recomputing from scratch gave byte-identical
-        #results, so this is a deterministic but spurious cross-correlation
-        #match, not noise.
-        ini_song_length = read_song_ini_fields(find_song_ini(folder), ('song_length',)) if find_song_ini(folder) else {}
-        song_length_ms = None
-        try:
-            song_length_ms = int(ini_song_length.get('song_length')) if ini_song_length.get('song_length') else None
-        except ValueError:
-            song_length_ms = None
-
-        if not is_offset_magnitude_plausible(offset_ms, song_length_ms):
-            print(
-                f"  Skipping offset detection: computed offset {offset_ms}ms is implausibly large "
-                f"relative to song length {song_length_ms}ms (confidence={result['confidence_ratio']:.2f}) -- needs manual review"
-            )
-            if not dry_run:
-                save_offset_metadata(song_folder, offset_ms=offset_ms, confidence=result["confidence_ratio"], status="implausible_magnitude")
-            return False
-
-        #Real evidence: "2024 Remaster" and "4K Film Restored" videos were both
-        #in this implausible-magnitude set -- a re-edit/remaster is very likely
-        #re-timed from the release the chart's own audio was built against.
-        edition_flag = load_edition_flag(song_folder)
-        if edition_flag:
-            print(
-                f"  Skipping offset detection: downloaded video title suggests a '{edition_flag}' edition "
-                f"-- may not time-align with the chart's audio, needs manual review"
-            )
-            if not dry_run:
-                save_offset_metadata(song_folder, offset_ms=offset_ms, confidence=result["confidence_ratio"], status="edition_mismatch_risk")
+        rejection = _v1_offset_rejection(song_folder, folder, offset_ms, confidence)
+        if rejection is not None:
+            status, message = rejection
+            print(message)
+            _record_offset(song_folder, dry_run, offset_ms, confidence, status)
             return False
 
         if dry_run:
-            print(f"  [dry-run] Would set video_start_time = {offset_ms} (confidence={result['confidence_ratio']:.2f}) -- not written.")
+            print(f"  [dry-run] Would set video_start_time = {offset_ms} (confidence={confidence:.2f}) -- not written.")
             return False
 
         updated_ini = patch_song_ini(song_folder, offset_ms)
-        if updated_ini is not None:
-            print(f"  Detected audio offset {offset_ms}ms (confidence={result['confidence_ratio']:.2f}); updated {updated_ini.name}")
-            save_offset_metadata(song_folder, offset_ms=offset_ms, confidence=result["confidence_ratio"], status="written")
-            return True
-        save_offset_metadata(song_folder, offset_ms=offset_ms, confidence=result["confidence_ratio"], status="error")
-        return False
+        if updated_ini is None:
+            save_offset_metadata(song_folder, offset_ms=offset_ms, confidence=confidence, status="error")
+            return False
+        print(f"  Detected audio offset {offset_ms}ms (confidence={confidence:.2f}); updated {updated_ini.name}")
+        save_offset_metadata(song_folder, offset_ms=offset_ms, confidence=confidence, status="written")
+        return True
     finally:
         temp_wav.unlink(missing_ok=True)
 
