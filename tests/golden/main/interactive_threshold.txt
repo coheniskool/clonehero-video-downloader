@@ -1,0 +1,197 @@
+exit=None
+--- stdout ---
+<LIB>
+
+======================================================================
+CONFIDENCE VERIFICATION SETTINGS
+======================================================================
+Videos will be rated 0-100 based on how well they match your search.
+You can choose to verify videos below a certain confidence level.
+
+Confidence levels:
+  90-100: Very high confidence (exact artist + title match, official)
+  70-89:  High confidence (good match, may be official)
+  50-69:  Medium confidence (partial match)
+  0-49:   Low confidence (weak match, likely wrong video)
+
+Preparing confidence ratings for all song folders...
+Loaded 6 spreadsheet rows for matching.
+Skipping folder (couldn't parse name): - 
+Skipping folder (duplicate): Some Song [dup1]
+Skipping folder (review): _needs_review
+Sampling search YouTube for: Artist A Song One
+Sampling search YouTube for: Artist B Song Two
+Sampling 2 of 14 rated videos for threshold guidance.
+Cochran sample size estimate for 95% confidence interval used to select the sample.
+Confidence summary:
+  Mean confidence: 89.0
+  Median confidence: 89.0
+  Mode confidence: 90
+  Std dev: 1.4
+  Range: 88 - 90
+----------------------------------------------------------------------
+Folder: Artist A - Song One
+  Query: Artist A Song One
+  Best match: Artist A - Song One (cand 1)
+  Confidence: 90/100
+  Reason: reason 1
+
+Folder: Artist B - Song Two
+  Query: Artist B Song Two
+  Best match: Artist B - Song Two (cand 1)
+  Confidence: 88/100
+  Reason: reason 1
+
+<typed 'abc'>
+Please enter a valid number.
+<typed '101'>
+Please enter a number between 0 and 100.
+<typed '40'>
+Found spreadsheet entry for: Artist B - Song Two
+  Offset: 120
+Found spreadsheet entry for: Artist C - Song Three
+  Offset: -50
+Found spreadsheet entry for: Artist D - Song Four
+  Offset: 
+Found spreadsheet entry for: Artist E - Low One
+  Offset: 5
+Found spreadsheet entry for: Artist M - Low Sheet
+  Offset: 300ms
+
+Videos with confidence >= 40 will download automatically.
+Videos with confidence < 40 will require your confirmation after all candidates are rated.
+
+======================================================================
+
+Processing Artist A - Song One
+  ✓ High confidence - ready to download
+
+Downloaded video for: Artist A - Song One
+
+Processing Artist B - Song Two
+  ✓ High confidence - ready to download
+
+Downloaded video for: Artist B - Song Two
+
+Processing Artist C - Song Three
+  ✓ High confidence - ready to download
+
+Downloaded video for: Artist C - Song Three
+
+Processing Artist D - Song Four
+  ✓ High confidence - ready to download
+
+Downloaded video for: Artist D - Song Four
+
+Spreadsheet match found but no numeric offset was available.
+Searching YouTube for: Artist E Low One
+Processing Artist E - Low One
+  ✓ High confidence - ready to download
+
+Downloaded video for: Artist E - Low One
+
+Updated song.ini with offset 5 (spreadsheet)
+Searching YouTube for: Artist F Low Two
+Processing Artist F - Low Two
+  ✓ High confidence - ready to download
+
+Downloaded video for: Artist F - Low Two
+
+Searching YouTube for: Artist G Low Three
+Processing Artist G - Low Three
+  ⚠️  Candidate below threshold (20 < 40)
+  Song: Artist G - Low Three
+  Top candidates:
+    1. [20%] Artist G - Low Three (cand 1)
+    2. [10%] Artist G - Low Three (cand 2)
+
+Searching YouTube for: Artist H Existing
+Processing Artist H - Existing
+  ✓ High confidence - ready to download
+
+  Existing video already present at video.mp4; skipping replacement.
+Searching YouTube for: Artist I Replace
+Processing Artist I - Replace
+  ✓ High confidence - ready to download
+
+  Existing video found with lower confidence (60); replacing it with a higher-confidence match (91).
+Searching YouTube for: Artist J Search Fails
+  WARNING: YouTube search failed for 'Artist J Search Fails': network down
+Skipping Artist J - Search Fails because no rated video was available.
+Searching YouTube for: Artist K Low Existing
+Processing Artist K - Low Existing
+  ✓ High confidence - ready to download
+
+  Existing video already present at video.mp4; skipping replacement.
+Searching YouTube for: Artist L Low Fails
+Processing Artist L - Low Fails
+  ✓ High confidence - ready to download
+
+Processing Artist M - Low Sheet
+  ✓ High confidence - ready to download
+
+Downloaded video for: Artist M - Low Sheet
+
+Searching YouTube for: Song Only
+Processing Song Only
+  ✓ High confidence - ready to download
+
+Downloaded video for: Song Only
+
+======================================================================
+LOW-CONFIDENCE REVIEW
+======================================================================
+Review low-confidence matches after all high-confidence downloads have completed.
+
+Song folder: Artist G - Low Three
+Best candidate: Artist G - Low Three (cand 1)
+Confidence: 20/100 (reason 1)
+URL: https://www.youtube.com/watch?v=LowThree1
+
+<typed 'n'>
+  Skipping: Artist G - Low Three
+
+
+======================================================================
+DOWNLOAD SUMMARY
+======================================================================
+Total songs processed: 17
+Videos downloaded: 8
+Songs skipped: 9
+Search failures encountered: 1
+Success rate: 47.1%
+======================================================================
+--- calls ---
+CALL load_sheet_rows [] []
+CALL search_youtube_candidates ['Artist A Song One', 'Artist A', 'Song One'] [('song_folder', 'Artist A - Song One')]
+CALL search_youtube_candidates ['Artist B Song Two', 'Artist B', 'Song Two'] [('song_folder', 'Artist B - Song Two')]
+INPUT 'Enter minimum confidence to auto-download without verification (0-100, or press Enter for 70): '
+INPUT 'Enter minimum confidence to auto-download without verification (0-100, or press Enter for 70): '
+INPUT 'Enter minimum confidence to auto-download without verification (0-100, or press Enter for 70): '
+CALL download_video_if_needed ['https://www.youtube.com/watch?v=SongOne1', 'Artist A - Song One', 90] [('title', 'Artist A - Song One (cand 1)')]
+CALL apply_audio_offset ['Artist A - Song One'] [('dry_run', False)]
+CALL download_video_if_needed ['https://www.youtube.com/watch?v=sheetB', 'Artist B - Song Two', 95] [('title', 'Spreadsheet URL')]
+CALL apply_audio_offset ['Artist B - Song Two'] [('dry_run', False)]
+CALL download_video_if_needed ['https://www.youtube.com/watch?v=sheetC', 'Artist C - Song Three', 95] [('title', 'Spreadsheet URL')]
+CALL download_video_if_needed ['https://youtu.be/sheetD', 'Artist D - Song Four', 95] [('title', 'Spreadsheet URL')]
+CALL apply_audio_offset ['Artist D - Song Four'] [('dry_run', False)]
+CALL search_youtube_candidates ['Artist E Low One', 'Artist E', 'Low One'] [('song_folder', 'Artist E - Low One')]
+CALL download_video_if_needed ['https://www.youtube.com/watch?v=LowOne1', 'Artist E - Low One', 50] [('title', 'Artist E - Low One (cand 1)')]
+CALL patch_song_ini ['Artist E - Low One', 5] []
+CALL save_offset_metadata ['Artist E - Low One'] [('confidence', None), ('offset_ms', 5), ('source', 'spreadsheet'), ('status', 'written')]
+CALL search_youtube_candidates ['Artist F Low Two', 'Artist F', 'Low Two'] [('song_folder', 'Artist F - Low Two')]
+CALL download_video_if_needed ['https://www.youtube.com/watch?v=LowTwo1', 'Artist F - Low Two', 45] [('title', 'Artist F - Low Two (cand 1)')]
+CALL apply_audio_offset ['Artist F - Low Two'] [('dry_run', False)]
+CALL search_youtube_candidates ['Artist G Low Three', 'Artist G', 'Low Three'] [('song_folder', 'Artist G - Low Three')]
+CALL search_youtube_candidates ['Artist H Existing', 'Artist H', 'Existing'] [('song_folder', 'Artist H - Existing')]
+CALL search_youtube_candidates ['Artist I Replace', 'Artist I', 'Replace'] [('song_folder', 'Artist I - Replace')]
+CALL download_video_if_needed ['https://www.youtube.com/watch?v=Replace1', 'Artist I - Replace', 91] [('title', 'Artist I - Replace (cand 1)')]
+CALL search_youtube_candidates ['Artist J Search Fails', 'Artist J', 'Search Fails'] [('song_folder', 'Artist J - Search Fails')]
+CALL search_youtube_candidates ['Artist K Low Existing', 'Artist K', 'Low Existing'] [('song_folder', 'Artist K - Low Existing')]
+CALL search_youtube_candidates ['Artist L Low Fails', 'Artist L', 'Low Fails'] [('song_folder', 'Artist L - Low Fails')]
+CALL download_video_if_needed ['https://www.youtube.com/watch?v=LowFails1', 'Artist L - Low Fails', 52] [('title', 'Artist L - Low Fails (cand 1)')]
+CALL download_video_if_needed ['https://youtu.be/sheetM', 'Artist M - Low Sheet', 95] [('title', 'Spreadsheet URL')]
+CALL search_youtube_candidates ['Song Only', '', 'Song Only'] [('song_folder', 'Song Only')]
+CALL download_video_if_needed ['https://www.youtube.com/watch?v=SongOnly1', 'Song Only', 75] [('title', ' - Song Only (cand 1)')]
+CALL apply_audio_offset ['Song Only'] [('dry_run', False)]
+INPUT '  Download this video? (y=yes, n=skip, 1-3=pick different result, url=enter custom URL): '

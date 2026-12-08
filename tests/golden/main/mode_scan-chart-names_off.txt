@@ -1,0 +1,7 @@
+exit=None
+--- stdout ---
+<LIB>
+
+--scan-chart-names requires the offset-detection dependencies (see the warning above).
+--- calls ---
+

@@ -1,0 +1,27 @@
+exit=KeyboardInterrupt (not caught by main)
+--- stdout ---
+<LIB>
+
+======================================================================
+CONFIDENCE VERIFICATION SETTINGS
+======================================================================
+Videos will be rated 0-100 based on how well they match your search.
+You can choose to verify videos below a certain confidence level.
+
+Confidence levels:
+  90-100: Very high confidence (exact artist + title match, official)
+  70-89:  High confidence (good match, may be official)
+  50-69:  Medium confidence (partial match)
+  0-49:   Low confidence (weak match, likely wrong video)
+
+Preparing confidence ratings for all song folders...
+Loaded 6 spreadsheet rows for matching.
+Skipping folder (couldn't parse name): - 
+Skipping folder (duplicate): Some Song [dup1]
+Skipping folder (review): _needs_review
+Sampling search YouTube for: Artist A Song One
+Sampling search YouTube for: Artist B Song Two
+--- calls ---
+CALL load_sheet_rows [] []
+CALL search_youtube_candidates ['Artist A Song One', 'Artist A', 'Song One'] [('song_folder', 'Artist A - Song One')]
+CALL search_youtube_candidates ['Artist B Song Two', 'Artist B', 'Song Two'] [('song_folder', 'Artist B - Song Two')]

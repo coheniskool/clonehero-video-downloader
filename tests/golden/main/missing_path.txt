@@ -1,0 +1,7 @@
+exit=1
+--- stdout ---
+ERROR: Home folder does not exist: <PATH>
+Re-run and enter a valid path, or pass --library-path <path>.
+<typed ''>
+--- calls ---
+INPUT 'Press Enter to exit...'

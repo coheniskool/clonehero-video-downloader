@@ -1,0 +1,6 @@
+exit=1
+--- stdout ---
+ERROR: Path is not a directory: <LIB>/not_a_folder.txt
+<typed ''>
+--- calls ---
+INPUT 'Press Enter to exit...'
