@@ -86,7 +86,7 @@ def test_eval_empty(tmp_path):
 
 
 def test_eval_split_even_odd(tmp_path):
-    base = {"folder": "F:\Songs\A - S", "name": "S", "artist": "A", "song_length": "200000", "description": "",
+    base = {"folder": r"F:\Songs\A - S", "name": "S", "artist": "A", "song_length": "200000", "description": "",
             "channel": "AVEVO", "duration": "203", "title": "A - S (Official Video)", "label": "right"}
     rows = [{**base, "row_id": f"r{i:04d}"} for i in (1, 2, 3)]
     p = tmp_path / "labels.csv"

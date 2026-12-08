@@ -26,13 +26,14 @@ import csv
 import fnmatch
 import json
 import logging
+import ntpath
 import os
 import random
 import re
 import shutil
 import sys
 import time
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -156,7 +157,22 @@ def has_any_video(folder: Path) -> bool:
     return any(p.is_file() and p.suffix.lower() in VIDEO_FILE_EXTENSIONS for p in folder.iterdir())
 
 
+_DRIVE_PATH_RE = re.compile(r"^[A-Za-z]:[\\/]")
+
+
 def _inside(child, parent) -> bool:
+    """True if child is parent or somewhere below it.
+
+    Windows drive paths (``M:\\...``) are compared with Windows rules on every OS: elsewhere
+    ``os.path.realpath`` would treat ``M:\\x`` as a relative name and resolve it into the current
+    directory, making the safety check refuse a valid backup root.
+    """
+    if os.name != "nt" and (_DRIVE_PATH_RE.match(str(child)) or _DRIVE_PATH_RE.match(str(parent))):
+        try:
+            PureWindowsPath(ntpath.normpath(str(child))).relative_to(PureWindowsPath(ntpath.normpath(str(parent))))
+            return True
+        except ValueError:
+            return False
     try:
         Path(os.path.realpath(child)).relative_to(Path(os.path.realpath(parent)))
         return True

@@ -13,7 +13,7 @@ B = ROOT / "My Chemical Romance - Helena" / "song.ogg"
 
 pytestmark = pytest.mark.skipif(
     not (A.exists() and B.exists() and shutil.which("fpcalc") and shutil.which("ffmpeg")),
-    reason="needs fpcalc, ffmpeg and M:\_Organized\Test audio",
+    reason=r"needs fpcalc, ffmpeg and M:\_Organized\Test audio",
 )
 
 
