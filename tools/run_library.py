@@ -261,6 +261,45 @@ def _soft_sum(reasons):
     return sum(int(m) for r in reasons if "duration" not in r for m in re.findall(r"\((-\d+)\)", r))
 
 
+def _screen_reasons(row, info, song_dur, video_dur):
+    """Tier 1-2 screen: the full metadata screen when metadata was refetched, else duration only.
+
+    Returns (reasons, hard, soft, duration_check, delta_s)."""
+    if not row:
+        check, delta = video_screen.screen_duration(video_dur, song_dur)
+        if check == "hard":
+            return [f"duration delta {delta:+.0f}s out of range"], True, False, check, delta
+        if check == "soft":
+            return [f"duration delta {delta:+.0f}s suspect"], False, True, check, delta
+        return [], False, False, check, delta
+    cand = {**row, "duration": video_dur or row.get("duration")}
+    res = video_screen.screen_metadata(cand, {**info, "song_dur_s": song_dur})
+    reasons = list(res.reasons)
+    soft = res.duration_check == "soft" or _soft_sum(reasons) <= -25
+    delta = (video_dur - song_dur) if video_dur and song_dur else None
+    return reasons, res.hard_reject, soft, res.duration_check, delta
+
+
+def _fingerprint_check(audio, video, ctx, song_dur, video_dur, has_audio):
+    """Tier 3. Returns (fingerprint result dict, reasons, hard, soft); advisory when fpcalc is missing."""
+    if not has_audio or audio is None:
+        return {}, [], False, False
+    try:
+        fp = _fingerprint(audio, video, ctx.cache, song_dur, video_dur) or {}
+    except Exception as exc:  # fpcalc missing etc.: advisory
+        return {}, [f"fingerprint unavailable: {exc}"], False, False
+    if fp.get("verdict") == "different":
+        return fp, ["fingerprint different"], True, False
+    if fp.get("verdict") == "uncertain":
+        return fp, ["fingerprint uncertain"], False, True
+    return fp, [], False, False
+
+
+def _read_meta_dict(folder):
+    meta = run_cache.read_json(folder / sync_apply.META_NAME, {})
+    return meta if isinstance(meta, dict) else {}
+
+
 def screen_one(folder, refetch, ctx):
     ini = find_ini(folder)
     video = sync_apply.find_video(folder)
@@ -269,43 +308,19 @@ def screen_one(folder, refetch, ctx):
     video_dur = _probe_duration(video)
     audio = offset_v2.find_song_audio(folder)
     has_audio = bool(_has_audio(video))
-    meta = run_cache.read_json(folder / sync_apply.META_NAME, {})
-    meta = meta if isinstance(meta, dict) else {}
-    row = refetch.get(os.path.normcase(os.path.abspath(folder)))
-    url = (row or {}).get("url") or meta.get("url")
-    reasons, hard, soft = [], False, False
-    if row:
-        cand = {**row, "duration": video_dur or row.get("duration")}
-        res = video_screen.screen_metadata(cand, {**info, "song_dur_s": song_dur})
-        hard, reasons = res.hard_reject, list(res.reasons)
-        soft = res.duration_check == "soft" or _soft_sum(reasons) <= -25
-        check, delta = res.duration_check, (video_dur - song_dur) if video_dur and song_dur else None
-    else:
-        check, delta = video_screen.screen_duration(video_dur, song_dur)
-        if check == "hard":
-            hard = True
-            reasons.append(f"duration delta {delta:+.0f}s out of range")
-        elif check == "soft":
-            soft = True
-            reasons.append(f"duration delta {delta:+.0f}s suspect")
-    fp = {}
-    if has_audio and audio is not None:
-        try:
-            fp = _fingerprint(audio, video, ctx.cache, song_dur, video_dur) or {}
-        except Exception as exc:  # fpcalc missing etc.: advisory
-            reasons.append(f"fingerprint unavailable: {exc}")
-    if fp.get("verdict") == "different":
-        hard = True
-        reasons.append("fingerprint different")
-    elif fp.get("verdict") == "uncertain":
-        soft = True
-        reasons.append("fingerprint uncertain")
+    meta = _read_meta_dict(folder)
+    row = refetch.get(os.path.normcase(os.path.abspath(folder))) or {}
+    url = row.get("url") or meta.get("url") or ""
+    reasons, hard, soft, check, delta = _screen_reasons(row, info, song_dur, video_dur)
+    fp, fp_reasons, fp_hard, fp_soft = _fingerprint_check(audio, video, ctx, song_dur, video_dur, has_audio)
+    reasons += fp_reasons
+    hard, soft = hard or fp_hard, soft or fp_soft
     verdict = "likely_wrong" if hard else "suspect" if soft else "ok"
     if verdict == "ok" and not has_audio and not url:
         verdict = "duration_only"
     return {"folder": str(folder), "verdict": verdict, "reasons": "; ".join(reasons),
-            "title": (row or {}).get("title") or meta.get("title") or "", "channel": (row or {}).get("channel") or "",
-            "url": url or "", "video_dur": video_dur, "song_dur": song_dur, "delta_s": delta,
+            "title": row.get("title") or meta.get("title") or "", "channel": row.get("channel") or "",
+            "url": url, "video_dur": video_dur, "song_dur": song_dur, "delta_s": delta,
             "fp_sim": fp.get("sim"), "fp_shift_s": fp.get("lag_s"), "has_audio": has_audio}
 
 
