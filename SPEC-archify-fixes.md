@@ -48,6 +48,7 @@ The test run found real errors Archify can't see (it only reads structure, it do
 | E1 | `test_case_insensitive_literal_names_are_ok` fails | `scan_song_folder_chart_names()` uses `Path.glob('notes.chart')`, which is case-sensitive on Linux/macOS. `Notes.Chart` is missed and the folder is reported as `no_chart_file`. On Windows it happens to work. | Match file names case-insensitively in code (list the folder, compare lower-cased names) so the result is the same on every OS. |
 | E2 | `test_default_backup_root_is_m_drive` fails | `check_backup_root()` uses `os.path.realpath()`. On non-Windows, `M:\_ch_sync_backups` isn't an absolute path, so it resolves to *inside the repo* and the safety check refuses to start. | Compare Windows drive-letter paths with Windows path rules (`ntpath`) on every OS, so the check gives the same answer wherever it runs. |
 | E4 | Found while writing `main()` tests: for songs rated during **sampling**, the spreadsheet offset was ignored and the offset was measured instead | The override step copied the sheet URL onto sampled songs but not the sheet row itself, so the later offset step saw "no sheet match". README says sheet offsets "take priority". | Copy the row onto sampled songs too. Separate commit; the golden-file diff shows exactly which calls change. |
+| E5 | Found while adding report golden tests: `research/eval/screen_metrics.md`'s per-reason table reshuffled on every run | Ties were ordered by Python set iteration, which changes per process (string hash randomisation). | Break ties by reason name. |
 | E3 | 2 `SyntaxWarning: invalid escape sequence` in tests | Windows paths like `"F:\Songs"` in normal strings; `\S` and `\_` aren't valid escapes. Python 3.14+ turns these into errors. | Use raw strings (`r"..."`). |
 
 ## 4. Part B: warnings (all 11 fixed)
@@ -99,16 +100,36 @@ guidance applies: "if the branching is inherent, keep it rather than splitting a
 
 ## 6. Done when
 
-- [ ] Full test suite: 0 failures, 0 SyntaxWarnings (the 8 skips need `fpcalc`/your library and stay skipped here).
-- [ ] New characterization tests for `main()` pass before **and** after its refactor.
-- [ ] `offset_v2` equivalence test passes (old and new `_consensus` give identical results).
-- [ ] `eval_offset` / `eval_screen` reports are byte-identical before and after.
-- [ ] `radon cc`: none of the 11 warning functions is at CC >= 25 or nesting >= 6.
-- [ ] `CH-VideoScript.py` is under 1500 lines.
-- [ ] Re-run Archify on your machine (excluding `.cache`) and redraw the diagram from
-      `docs/architecture/architecture.archify.json`.
+- [x] Full test suite: 0 failures, 0 SyntaxWarnings: **541 passed**, 8 skipped (need `fpcalc` or your real library),
+      identical under three different `PYTHONHASHSEED`s.
+- [x] New characterization tests for `main()` pass before **and** after its refactor.
+- [x] `offset_v2` equivalence test passes: old and new give bit-identical results on 4,000+ cases.
+- [x] `eval_offset` / `eval_screen` reports are byte-identical before and after.
+- [x] `radon cc`: no function anywhere in the repo is at CC >= 25.
+- [x] `CH-VideoScript.py` is under 1500 lines (1,450).
+- [ ] Re-run Archify on your machine (add `**/.cache/**` to its excludes) and redraw the diagram from
+      `docs/architecture/architecture.archify.json`. Expected: the 11 warnings gone, the 21 kept info
+      findings still listed, plus 4 new small modules on the diagram.
 
-## 7. Out of scope
+## 7. Results
+
+| Finding | Function | CC before | CC after | How the refactor was proven safe |
+|---|---|---|---|---|
+| COMP-c1b894618585 | `CH-VideoScript.main` | 102 (nest 8) | 9 | 22 recorded end-to-end transcripts (`tests/golden/main/`) |
+| COUP-a13720440dbf | `CH-VideoScript.py` | 2050 lines | 1450 lines | Full suite; every name still importable as `CH.<name>` |
+| COMP-2a48baf1bd81 | `apply_audio_offset` | 29 | 4 | 20 branch tests, passing on old and new code |
+| COMP-3edf46852102 | `sync_apply.apply` | 42 | 14 | 504-case decision matrix |
+| COMP-4d8b31dc73d6 | `video_screen.screen_metadata` | 49 | 9 | 981-case matrix (150 real candidates + synthetic grid) |
+| COMP-8cc3b54de873 | `offset_v2._consensus` | 36 | 12 | 4,000+ case bit-exact matrix |
+| COMP-36a248412634 | `offset_v2.estimate_from_features` | 25 | 12 | same matrix |
+| COMP-7b2d0e46ad55 | `eval_offset.summarize` | 57 | 2 | Byte-identical reports from `research/eval/` CSVs |
+| COMP-7afe40620cf3 | `eval_screen.render` | 40 | 3 | same |
+| COMP-a30f454e6b06 | `run_library.screen_one` | 28 | 14 | 305-case matrix |
+| COMP-70d62d6c0d5f | `review_offsets.main` | 27 (nest 7) | 6 | 4 recorded interactive sessions |
+
+Every new helper is at CC <= 12. The tests written for this work stay in the suite as regression guards.
+
+## 8. Out of scope
 
 - Any change in behaviour, thresholds or output wording.
 - The 22 info findings (section 5).

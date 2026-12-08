@@ -111,10 +111,19 @@ def _measure(audio, video, ctx: RunContext):
     return a, b
 
 
-def _read_meta(folder: Path) -> dict:
-    """video_meta.json as a dict ({} when missing or not a dict)."""
+def _read_meta(folder: Path):
+    """(video_meta.json, its offset_v2 record), each {} when missing or not a dict."""
     meta = run_cache.read_json(folder / META_NAME, {}) if (folder / META_NAME).exists() else {}
-    return meta if isinstance(meta, dict) else {}
+    meta = meta if isinstance(meta, dict) else {}
+    prev = meta.get(META_KEY)
+    return meta, (prev if isinstance(prev, dict) else {})
+
+
+def _measure_or_missing(audio, video, ctx: RunContext):
+    """Method A + B, or a no_reference_audio result when the song has no usable audio."""
+    if audio is None:   # no usable reference audio: report, never crash (3 dry-run errors were this)
+        return dict(status="no_reference_audio", flags=["no_reference_audio"]), {}
+    return _measure(audio, video, ctx)
 
 
 def _existing_origin(existing, prev: dict):
@@ -214,13 +223,8 @@ def apply(song_folder, dry_run: bool = False, run_ctx: RunContext | None = None)
     audio = offset_v2.find_song_audio(folder)
     existing = read_existing_offset(ini)
     res["existing_ms"] = existing
-    meta = _read_meta(folder)
-    prev = meta.get(META_KEY) if isinstance(meta.get(META_KEY), dict) else {}
-
-    if audio is None:   # no usable reference audio: report, never crash (3 dry-run errors were this)
-        a, b = dict(status="no_reference_audio", flags=["no_reference_audio"]), {}
-    else:
-        a, b = _measure(audio, video, ctx)
+    meta, prev = _read_meta(folder)
+    a, b = _measure_or_missing(audio, video, ctx)
     b_ms = b.get("offset_ms") if b.get("status") == "ok" else None
     res.update(_summarize_measurement(a, b_ms, meta))
     status, off = res["status"], res["offset_ms"]
