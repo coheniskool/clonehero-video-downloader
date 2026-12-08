@@ -105,7 +105,7 @@ def render(results, excluded):
         for k in {reason_key(x) for x in res.reasons}:
             reasons[k][i] += 1
     L += ["", "## Per-reason breakdown", "", "| reason | on wrong | on right |", "|---|---|---|"]
-    for k, (w, rt) in sorted(reasons.items(), key=lambda kv: -sum(kv[1])):
+    for k, (w, rt) in sorted(reasons.items(), key=lambda kv: (-sum(kv[1]), kv[0])):  # ties by name: stable report
         L.append(f"| {k} | {w} | {rt} |")
     fps = [(r, fp) for r, _, fp in results if fp]
     L += ["", "## Tier 3 (fingerprint)", ""]
