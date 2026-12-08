@@ -17,3 +17,10 @@ clonehero_offset.log*
 
 # Machine-specific overrides (personal paths)
 local_config.py
+
+# Local caches
+.cache/
+
+# video-sync run artifacts
+backups/
+runs/
