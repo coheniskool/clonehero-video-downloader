@@ -1748,12 +1748,20 @@ def _attach_sheet_matches(folder_entries: list[dict[str, object]], sheet_rows: l
 
 
 def _apply_sheet_overrides_to_samples(folder_entries, sample_map) -> None:
-    """A spreadsheet URL takes precedence over the search result already rated for a sampled folder."""
+    """Give sampled folders their spreadsheet row, found after they were rated.
+
+    The row's offset then takes priority over measuring, exactly as for unsampled folders
+    (before 2026-12-08 sampled folders never got the row, so their sheet offset was ignored),
+    and a spreadsheet URL takes precedence over the search result already rated.
+    """
     for entry in folder_entries:
         sheet_match = entry.get('sheet_match')
-        url = extract_video_url(sheet_match) if sheet_match else None
-        if url and entry['folder'] in sample_map:
-            sampled_entry = sample_map[entry['folder']]
+        if not sheet_match or entry['folder'] not in sample_map:
+            continue
+        sampled_entry = sample_map[entry['folder']]
+        sampled_entry['sheet_match'] = sheet_match
+        url = extract_video_url(sheet_match)
+        if url:
             sampled_entry['url'] = url
             sampled_entry['confidence'] = SHEET_URL_CONFIDENCE
             sampled_entry['url_source'] = 'spreadsheet'

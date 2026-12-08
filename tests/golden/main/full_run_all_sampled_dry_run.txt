@@ -243,6 +243,7 @@ URL: https://www.youtube.com/watch?v=sheetB
 <typed 'y'>
 Downloaded video for: Artist B - Song Two
 
+[dry-run] Would update song.ini with offset 120 (spreadsheet) -- not written.
 Song folder: Artist C - Song Three
 Best candidate: Spreadsheet URL
 Confidence: 95/100 (spreadsheet override)
@@ -259,6 +260,7 @@ URL: https://youtu.be/sheetD
 <typed 'y'>
 Downloaded video for: Artist D - Song Four
 
+Spreadsheet match found but no numeric offset was available.
 Song folder: Artist E - Low One
 Best candidate: Artist E - Low One (cand 1)
 Confidence: 50/100 (reason 1)
@@ -365,10 +367,8 @@ CALL download_video_if_needed ['https://www.youtube.com/watch?v=SongOne1', 'Arti
 CALL apply_audio_offset ['Artist A - Song One'] [('dry_run', True)]
 INPUT '  Download this video? (y=yes, n=skip, 1-3=pick different result, url=enter custom URL): '
 CALL download_video_if_needed ['https://www.youtube.com/watch?v=sheetB', 'Artist B - Song Two', 95] [('title', 'Spreadsheet URL')]
-CALL apply_audio_offset ['Artist B - Song Two'] [('dry_run', True)]
 INPUT '  Download this video? (y=yes, n=skip, 1-3=pick different result, url=enter custom URL): '
 CALL download_video_if_needed ['https://www.youtube.com/watch?v=sheetC', 'Artist C - Song Three', 95] [('title', 'Spreadsheet URL')]
-CALL apply_audio_offset ['Artist C - Song Three'] [('dry_run', True)]
 INPUT '  Download this video? (y=yes, n=skip, 1-3=pick different result, url=enter custom URL): '
 CALL download_video_if_needed ['https://youtu.be/sheetD', 'Artist D - Song Four', 95] [('title', 'Spreadsheet URL')]
 CALL apply_audio_offset ['Artist D - Song Four'] [('dry_run', True)]
@@ -382,7 +382,6 @@ INPUT '  Download this video? (y=yes, n=skip, 1-3=pick different result, url=ent
 INPUT '  Download this video? (y=yes, n=skip, 1-3=pick different result, url=enter custom URL): '
 INPUT '  Download this video? (y=yes, n=skip, 1-3=pick different result, url=enter custom URL): '
 CALL download_video_if_needed ['https://youtu.be/sheetM', 'Artist M - Low Sheet', 95] [('title', 'Spreadsheet URL')]
-CALL apply_audio_offset ['Artist M - Low Sheet'] [('dry_run', True)]
 INPUT '  Download this video? (y=yes, n=skip, 1-3=pick different result, url=enter custom URL): '
 INPUT '  Download this video? (y=yes, n=skip, 1-3=pick different result, url=enter custom URL): '
 CALL download_video_if_needed ['https://www.youtube.com/watch?v=SongOnly1', 'Song Only', 75] [('title', ' - Song Only (cand 1)')]

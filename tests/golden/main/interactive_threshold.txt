@@ -73,6 +73,7 @@ Processing Artist B - Song Two
 
 Downloaded video for: Artist B - Song Two
 
+Updated song.ini with offset 120 (spreadsheet)
 Processing Artist C - Song Three
   ✓ High confidence - ready to download
 
@@ -171,7 +172,8 @@ INPUT 'Enter minimum confidence to auto-download without verification (0-100, or
 CALL download_video_if_needed ['https://www.youtube.com/watch?v=SongOne1', 'Artist A - Song One', 90] [('title', 'Artist A - Song One (cand 1)')]
 CALL apply_audio_offset ['Artist A - Song One'] [('dry_run', False)]
 CALL download_video_if_needed ['https://www.youtube.com/watch?v=sheetB', 'Artist B - Song Two', 95] [('title', 'Spreadsheet URL')]
-CALL apply_audio_offset ['Artist B - Song Two'] [('dry_run', False)]
+CALL patch_song_ini ['Artist B - Song Two', 120] []
+CALL save_offset_metadata ['Artist B - Song Two'] [('confidence', None), ('offset_ms', 120), ('source', 'spreadsheet'), ('status', 'written')]
 CALL download_video_if_needed ['https://www.youtube.com/watch?v=sheetC', 'Artist C - Song Three', 95] [('title', 'Spreadsheet URL')]
 CALL download_video_if_needed ['https://youtu.be/sheetD', 'Artist D - Song Four', 95] [('title', 'Spreadsheet URL')]
 CALL apply_audio_offset ['Artist D - Song Four'] [('dry_run', False)]
