@@ -7,22 +7,22 @@ Labelled rows evaluated: 150. Excluded: none.
 | split | reject precision (>=95%) | false-reject on right (<=2%) | wrong recall by reject | wrong recall by reject+suspect | wrong passed | cover_live reject recall |
 |---|---|---|---|---|---|---|
 | even | 100.0% (41/41) | 0.0% (0/28) | 87.2% (41/47) | 100.0% (47/47) | 0.0% (0/47) | 50.0% (4/8) |
-| odd | 97.6% (40/41) | 3.4% (1/29) | 87.0% (40/46) | 87.0% (40/46) | 13.0% (6/46) | 50.0% (4/8) |
-| all | 98.8% (81/82) | 1.8% (1/57) | 87.1% (81/93) | 93.5% (87/93) | 6.5% (6/93) | 50.0% (8/16) |
+| odd | 100.0% (40/40) | 0.0% (0/29) | 87.0% (40/46) | 87.0% (40/46) | 13.0% (6/46) | 50.0% (4/8) |
+| all | 100.0% (81/81) | 0.0% (0/57) | 87.1% (81/93) | 93.5% (87/93) | 6.5% (6/93) | 50.0% (8/16) |
 
 ## Confusion matrix (true class x tier 1-2 verdict)
 
 | true | reject | suspect | pass | total |
 |---|---|---|---|---|
-| right | 1 | 9 | 47 | 57 |
+| right | 0 | 9 | 48 | 57 |
 | wrong | 81 | 6 | 6 | 93 |
 
 ## Reject metrics
 
-- Hard-reject precision (target >= 95%): 98.8% (81/82)
+- Hard-reject precision (target >= 95%): 100.0% (81/81)
 - Recall of wrong videos by reject: 87.1% (81/93)
 - Recall of wrong videos by reject or suspect: 93.5% (87/93)
-- False-reject rate on right videos (target <= 2%): 1.8% (1/57)
+- False-reject rate on right videos (target <= 2%): 0.0% (0/57)
 
 ### Recall by wrong kind
 
@@ -42,7 +42,7 @@ Labelled rows evaluated: 150. Excluded: none.
 | duration delta Ns out of range | 28 | 0 |
 | channel matches artist (N) | 9 | 17 |
 | official video (N) | 1 | 21 |
-| hard keyword: fc | 19 | 1 |
+| hard keyword: fc | 19 | 0 |
 | duration delta Ns suspect (N) | 13 | 6 |
 | hard keyword: reaction | 10 | 0 |
 | hard keyword: lyrics | 8 | 0 |
@@ -81,7 +81,7 @@ Skipped: no rows with existing song_audio/video_audio paths.
 
 ## False rejects (label right, verdict reject)
 
-- r0099 | Grammatrain - "The Last Sound" music video | Seattle Sounders FC | hard keyword: fc
+none
 
 ## False accepts (label wrong, verdict pass)
 

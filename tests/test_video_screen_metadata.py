@@ -245,3 +245,20 @@ def test_rank_view_count_does_not_beat_big_score_gap():
 def test_score_clamped():
 	r = verdict("Def Leppard - Photograph (Official Music Video)", channel="DefLeppardVEVO", verified=True)
 	assert 0 <= r.score <= 100
+
+
+def test_fc_in_channel_name_is_not_a_hard_reject():
+	# football-club channels ("Seattle Sounders FC") post real music videos
+	r = verdict("Grammatrain - The Last Sound music video", channel="Seattle Sounders FC")
+	assert "hard keyword: fc" not in r.reasons
+	assert not r.hard_reject
+
+
+def test_fc_in_title_still_hard_rejects():
+	r = verdict("Photograph by Def Leppard Full Band FC #123", channel="Seattle Sounders FC")
+	assert "hard keyword: fc" in r.reasons
+	assert r.verdict == "reject"
+
+
+def test_other_keywords_still_match_channel():
+	assert verdict("Def Leppard - Photograph", channel="Karaoke Hits").verdict == "reject"

@@ -30,6 +30,9 @@ HARD_KEYWORDS = [
 	# T15: rhythm-game shorthand seen in gameplay titles
 	"rb1", "rb2", "rb3", "rb4", "rbn", "fbfc", "pro drums", "pro keys", "pro guitar",
 ]
+# Matched in the title only: "FC" is also a football-club suffix in channel names
+# ("Seattle Sounders FC" posted a right video; 2026-12-07 overnight follow-up).
+TITLE_ONLY_KEYWORDS = {"fc"}
 # "hard rock" is a genre (or the Hard Rock venue), not a difficulty (T15)
 _DIFFICULTY_RE = re.compile(r"\b(?:expert|hard(?!\s+rock\b)|medium|easy|normal|beginner|advanced)(?:\+|\s+plus)?\b",
 							re.IGNORECASE)
@@ -134,7 +137,8 @@ def screen_metadata(candidate, song_info) -> ScreenResult:
 	# tier 1 hard rejects (title or channel)
 	for kw in HARD_KEYWORDS:
 		k = normalize(kw)
-		if (_has(title_n, k) or _has(channel_n, k)) and not owned(kw):
+		in_channel = kw not in TITLE_ONLY_KEYWORDS and _has(channel_n, k)
+		if (_has(title_n, k) or in_channel) and not owned(kw):
 			hard = True
 			reasons.append(f"hard keyword: {kw}")
 	for m in _DIFFICULTY_RE.finditer(title):
