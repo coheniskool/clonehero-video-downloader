@@ -232,74 +232,105 @@ def split_metrics(rows):
             f"| negatives accepted | {len(bad)}/{len(neg)} |"]
 
 
+def _split_table(synth):
+    """T8 tune/held-out comparison: the split_metrics() rows side by side."""
+    L = ["### T8 split by song (constants tuned on even song index only; odd = held out)", "",
+         "| metric | tune (even songs) | held out (odd songs) |", "|---|---|---|"]
+    ev = split_metrics([r for r in synth if _song_index(r["id"]) % 2 == 0])
+    od = split_metrics([r for r in synth if _song_index(r["id"]) % 2 == 1])
+    for a, b in zip(ev, od):
+        name, va = a.strip("|").split("|")[0].strip(), a.strip("|").split("|")[1].strip()
+        L.append(f"| {name} | {va} | {b.strip('|').split('|')[1].strip()} |")
+    return L
+
+
+def _error_tables(pos):
+    """|error| distributions by degradation class and by offset sign, for each method."""
+    L = ["### |error| by class (positives with a computed offset)", "",
+         "| class | method | distribution |", "|---|---|---|"]
+    for k in sorted({r["kind"] for r in pos}):
+        sub = [r for r in pos if r["kind"] == k]
+        L += [f"| {k} | {t} | {_dist(_errs(sub, t))} |" for t in ("A", "B", "v1")]
+    L += ["", "### |error| by offset sign", "", "| sign | method | distribution |", "|---|---|---|"]
+    for s in ("negative", "zero", "positive"):
+        sub = [r for r in pos if _sign(r) == s]
+        L += [f"| {s} | {t} | {_dist(_errs(sub, t))} |" for t in ("A", "B", "v1")]
+    return L
+
+
+def _passing(rows, t):
+    return sum(1 for r in rows if (_num(r["A_conf"]) or 0) >= t and r["A_offset"] != "")
+
+
+def _threshold_table(pos, neg):
+    """Method A accept rate at each confidence threshold, positives vs negatives."""
+    acc = [r for r in pos if r["A_status"] == "ok"]
+    L = [f"Method A status `ok` on positives: {len(acc)}/{len(pos)}; |err| among accepted: {_dist(_errs(acc, 'A'))}", "",
+         "### Accept rate by method A confidence threshold", "",
+         "| conf >= | positives passing | negatives passing |", "|---|---|---|"]
+    for t in (0.4, 0.5, 0.6, 0.7, 0.8, 0.9):
+        p, n = _passing(pos, t), _passing(neg, t)
+        L.append(f"| {t:.2f} | {p}/{len(pos)} ({100 * p / max(1, len(pos)):.1f}%) | {n}/{len(neg)} |")
+    return L
+
+
+def _false_accepts_and_flags(pos, neg):
+    """Negatives wrongly accepted, and how often the edit/drift flags fired where expected."""
+    bad = [r for r in neg if r["A_status"] == "ok"]
+    badAB = [r for r in bad if str(r["agree_AB"]) == "1"]
+    L = [f"Negatives wrongly accepted by A (status ok): {len(bad)}/{len(neg)}; also agreed by B: {len(badAB)}"]
+    L += [f"- {r['id']} A={r['A_offset']} conf={r['A_conf']} B={r['B_offset']}" for r in bad[:15]]
+    L += ["", "### Structural flags", ""]
+    for flag in ("edit_suspected", "drift_suspected"):
+        sub = [r for r in pos if r["expect_flag"] == flag]
+        hit = sum(1 for r in sub if flag in r["A_flags"].split("|"))
+        L.append(f"- {flag}: flagged {hit}/{len(sub)}")
+    return L
+
+
+def _synthetic_section(synth):
+    pos = [r for r in synth if str(r.get("expect_match")) == "1"]
+    neg = [r for r in synth if str(r.get("expect_match")) == "0"]
+    return ([f"## Synthetic ({len(pos)} positives, {len(neg)} negatives)", ""] + _split_table(synth)
+            + [""] + _error_tables(pos) + [""] + _threshold_table(pos, neg)
+            + [""] + _false_accepts_and_flags(pos, neg) + [""])
+
+
+def _agreement_row(real, name, fa, fb):
+    d = [abs(_num(r[fa]) - _num(r[fb])) for r in real if _num(r[fa]) is not None and _num(r[fb]) is not None]
+    cells = [f"{sum(x <= th for x in d)}/{len(d)}" for th in (20, 50, 250)]
+    return f"| {name} | {len(d)} | " + " | ".join(cells) + " |"
+
+
+def _existing_row(real, tag):
+    d = [r for r in real if _num(r["existing_ini"]) is not None and _num(r[f"{tag}_offset"]) is not None]
+    cells = [f"{sum(abs(float(r[f'{tag}_minus_existing'])) <= th for r in d)}/{len(d)}" for th in (20, 50, 250)]
+    return f"| {tag} vs existing | {len(d)} | " + " | ".join(cells) + " |"
+
+
+def _real_section(real):
+    L = [f"## Real library ({len(real)} videos with audio and song audio)", "",
+         "Agreement within threshold (rows where both values exist):", "",
+         "| pair | n | <=20 ms | <=50 ms | <=250 ms |", "|---|---|---|---|---|",
+         _agreement_row(real, "A vs B", "A_offset", "B_offset")]
+    L += [_existing_row(real, tag) for tag in ("A", "B", "v1")]
+    a_ok = [r for r in real if r["A_status"] == "ok"]
+    L += ["", "A status counts: " + ", ".join(f"{k}={sum(r['A_status'] == k for r in real)}"
+                                              for k in sorted({r['A_status'] for r in real})),
+          f"A-accepted with B agreement: {sum(str(r["agree_AB"]) == "1" for r in a_ok)}/{len(a_ok)}"]
+    dis = [r for r in a_ok if str(r["agree_AB"]) == "0"]
+    L.append(f"A-accepted but disagreeing with B: {len(dis)}")
+    L += [f"- {r['id']} A={r['A_offset']} B={r['B_offset']}" for r in dis[:15]]
+    L.append("")
+    return L
+
+
 def summarize(synth, real):
     L = ["# Offset evaluation summary", "", "Generated by tools/eval_offset.py. Offsets in ms; error = computed - truth.", ""]
     if synth:
-        pos = [r for r in synth if str(r.get("expect_match")) == "1"]
-        neg = [r for r in synth if str(r.get("expect_match")) == "0"]
-        L += [f"## Synthetic ({len(pos)} positives, {len(neg)} negatives)", "",
-              "### T8 split by song (constants tuned on even song index only; odd = held out)", "",
-              "| metric | tune (even songs) | held out (odd songs) |", "|---|---|---|"]
-        ev = split_metrics([r for r in synth if _song_index(r["id"]) % 2 == 0])
-        od = split_metrics([r for r in synth if _song_index(r["id"]) % 2 == 1])
-        for a, b in zip(ev, od):
-            name, va = a.strip("|").split("|")[0].strip(), a.strip("|").split("|")[1].strip()
-            L.append(f"| {name} | {va} | {b.strip('|').split('|')[1].strip()} |")
-        L += ["",
-              "### |error| by class (positives with a computed offset)", "",
-              "| class | method | distribution |", "|---|---|---|"]
-        for k in sorted({r["kind"] for r in pos}):
-            sub = [r for r in pos if r["kind"] == k]
-            for t in ("A", "B", "v1"):
-                L.append(f"| {k} | {t} | {_dist(_errs(sub, t))} |")
-        L += ["", "### |error| by offset sign", "", "| sign | method | distribution |", "|---|---|---|"]
-        for s in ("negative", "zero", "positive"):
-            sub = [r for r in pos if _sign(r) == s]
-            for t in ("A", "B", "v1"):
-                L.append(f"| {s} | {t} | {_dist(_errs(sub, t))} |")
-        acc = [r for r in pos if r["A_status"] == "ok"]
-        L += ["", f"Method A status `ok` on positives: {len(acc)}/{len(pos)}; |err| among accepted: {_dist(_errs(acc, 'A'))}", "",
-              "### Accept rate by method A confidence threshold", "",
-              "| conf >= | positives passing | negatives passing |", "|---|---|---|"]
-        for t in (0.4, 0.5, 0.6, 0.7, 0.8, 0.9):
-            p = sum(1 for r in pos if (_num(r["A_conf"]) or 0) >= t and r["A_offset"] != "")
-            n = sum(1 for r in neg if (_num(r["A_conf"]) or 0) >= t and r["A_offset"] != "")
-            L.append(f"| {t:.2f} | {p}/{len(pos)} ({100 * p / max(1, len(pos)):.1f}%) | {n}/{len(neg)} |")
-        bad = [r for r in neg if r["A_status"] == "ok"]
-        badAB = [r for r in bad if str(r["agree_AB"]) == "1"]
-        L += ["", f"Negatives wrongly accepted by A (status ok): {len(bad)}/{len(neg)}; also agreed by B: {len(badAB)}"]
-        for r in bad[:15]:
-            L.append(f"- {r['id']} A={r['A_offset']} conf={r['A_conf']} B={r['B_offset']}")
-        L += ["", "### Structural flags", ""]
-        for flag in ("edit_suspected", "drift_suspected"):
-            sub = [r for r in pos if r["expect_flag"] == flag]
-            hit = sum(1 for r in sub if flag in r["A_flags"].split("|"))
-            L.append(f"- {flag}: flagged {hit}/{len(sub)}")
-        L.append("")
+        L += _synthetic_section(synth)
     if real:
-        n = len(real)
-        L += [f"## Real library ({n} videos with audio and song audio)", "",
-              "Agreement within threshold (rows where both values exist):", "",
-              "| pair | n | <=20 ms | <=50 ms | <=250 ms |", "|---|---|---|---|---|"]
-
-        def pair(name, fa, fb):
-            d = [abs(_num(r[fa]) - _num(r[fb])) for r in real if _num(r[fa]) is not None and _num(r[fb]) is not None]
-            cells = [f"{sum(x <= th for x in d)}/{len(d)}" for th in (20, 50, 250)]
-            L.append(f"| {name} | {len(d)} | " + " | ".join(cells) + " |")
-        pair("A vs B", "A_offset", "B_offset")
-        for tag in ("A", "B", "v1"):
-            d = [r for r in real if _num(r["existing_ini"]) is not None and _num(r[f"{tag}_offset"]) is not None]
-            cells = [f"{sum(abs(float(r[f'{tag}_minus_existing'])) <= th for r in d)}/{len(d)}" for th in (20, 50, 250)]
-            L.append(f"| {tag} vs existing | {len(d)} | " + " | ".join(cells) + " |")
-        a_ok = [r for r in real if r["A_status"] == "ok"]
-        L += ["", f"A status counts: " + ", ".join(f"{k}={sum(r['A_status'] == k for r in real)}"
-                                                  for k in sorted({r['A_status'] for r in real})),
-              f"A-accepted with B agreement: {sum(str(r["agree_AB"]) == "1" for r in a_ok)}/{len(a_ok)}"]
-        dis = [r for r in a_ok if str(r["agree_AB"]) == "0"]
-        L.append(f"A-accepted but disagreeing with B: {len(dis)}")
-        for r in dis[:15]:
-            L.append(f"- {r['id']} A={r['A_offset']} B={r['B_offset']}")
-        L.append("")
+        L += _real_section(real)
     return "\n".join(L)
 
 
