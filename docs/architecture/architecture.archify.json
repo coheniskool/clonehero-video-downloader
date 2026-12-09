@@ -10,10 +10,12 @@
       "url": "https://github.com/coheniskool/clonehero-video-downloader.git",
       "provider": "github",
       "link_mode": "web",
-      "revision": "24b55f2ed52420dd62789e14cad7dee5a8a5c271"
+      "revision": "29e5b613600c09a98371eda7b416a20f049e435b"
     }
   },
-  "layout": { "mode": "auto" },
+  "layout": {
+    "mode": "auto"
+  },
   "components": [
     {
       "id": "player",
@@ -22,8 +24,18 @@
       "sublabel": "path, threshold, review",
       "explanation": "Interactive prompts: the library path, a confidence threshold chosen after a sampled preview, and a y/n/1-3/url review of low-confidence matches after all high-confidence downloads finish.",
       "sources": [
-        { "path": "CH-VideoScript.py", "line": 1723, "end_line": 1735, "label": "threshold prompt" },
-        { "path": "CH-VideoScript.py", "line": 1921, "end_line": 1970, "label": "low-confidence review" }
+        {
+          "path": "CH-VideoScript.py",
+          "line": 851,
+          "end_line": 882,
+          "label": "threshold prompt"
+        },
+        {
+          "path": "CH-VideoScript.py",
+          "line": 1321,
+          "end_line": 1369,
+          "label": "low-confidence review"
+        }
       ]
     },
     {
@@ -33,8 +45,24 @@
       "sublabel": "main(): rate, download, sync",
       "explanation": "Default mode: repair video names, sample and rate every song folder, download matches at or above the threshold, then set the video offset. --scan-chart-names and --enrich-metadata are separate modes that return early.",
       "sources": [
-        { "path": "CH-VideoScript.py", "line": 1523, "end_line": 1561, "label": "modes and library scan" },
-        { "path": "CH-VideoScript.py", "line": 1847, "end_line": 1919, "label": "download then offset" }
+        {
+          "path": "CH-VideoScript.py",
+          "line": 1389,
+          "end_line": 1446,
+          "label": "main(): modes and library scan"
+        },
+        {
+          "path": "CH-VideoScript.py",
+          "line": 1251,
+          "end_line": 1280,
+          "label": "download then offset"
+        },
+        {
+          "path": "sampling.py",
+          "line": 14,
+          "end_line": 118,
+          "label": "sample + confidence stats"
+        }
       ]
     },
     {
@@ -44,8 +72,24 @@
       "sublabel": "community offsets (CSV)",
       "explanation": "Public sheet of known video URLs and offsets. A row match overrides search (confidence 95) and its numeric offset is written directly instead of measuring.",
       "sources": [
-        { "path": "CH-VideoScript.py", "line": 776, "end_line": 810, "label": "load_sheet_rows" },
-        { "path": "CH-VideoScript.py", "line": 1899, "end_line": 1919, "label": "sheet offset or measure" }
+        {
+          "path": "sheet_lookup.py",
+          "line": 26,
+          "end_line": 105,
+          "label": "load + match rows"
+        },
+        {
+          "path": "CH-VideoScript.py",
+          "line": 1232,
+          "end_line": 1248,
+          "label": "sheet offset or measure"
+        },
+        {
+          "path": "inspect_sheet.py",
+          "line": 1,
+          "end_line": 5,
+          "label": "dump the sheet CSV"
+        }
       ]
     },
     {
@@ -55,8 +99,18 @@
       "sublabel": "via yt-dlp",
       "explanation": "Search is ytsearch8 without cookies; downloads use Chrome cookies or a cookies file and prefer MP4 (VP8-only WebM fallback).",
       "sources": [
-        { "path": "CH-VideoScript.py", "line": 169, "end_line": 218, "label": "search" },
-        { "path": "CH-VideoScript.py", "line": 1429, "end_line": 1477, "label": "download" }
+        {
+          "path": "CH-VideoScript.py",
+          "line": 172,
+          "end_line": 235,
+          "label": "search"
+        },
+        {
+          "path": "CH-VideoScript.py",
+          "line": 885,
+          "end_line": 933,
+          "label": "download"
+        }
       ]
     },
     {
@@ -66,8 +120,18 @@
       "sublabel": "score + reject candidates",
       "explanation": "Scores each search result against the song's metadata and duration and drops hard rejects; the score becomes the candidate's confidence. Also offers an fpcalc audio-fingerprint check.",
       "sources": [
-        { "path": "video_screen.py", "line": 125, "end_line": 266, "label": "screen + rank" },
-        { "path": "CH-VideoScript.py", "line": 220, "end_line": 229, "label": "used by search" }
+        {
+          "path": "video_screen.py",
+          "line": 219,
+          "end_line": 279,
+          "label": "screen + rank"
+        },
+        {
+          "path": "CH-VideoScript.py",
+          "line": 226,
+          "end_line": 226,
+          "label": "used by search"
+        }
       ]
     },
     {
@@ -77,8 +141,18 @@
       "sublabel": ".cache/download_budget.json",
       "explanation": "Persistent cap on yt-dlp downloads. A slot is reserved before each download and committed ok/failed; an exhausted or corrupt budget refuses the download.",
       "sources": [
-        { "path": "run_cache.py", "line": 85, "end_line": 146, "label": "DownloadBudget" },
-        { "path": "CH-VideoScript.py", "line": 1453, "end_line": 1464, "label": "reserve before download" }
+        {
+          "path": "run_cache.py",
+          "line": 85,
+          "end_line": 146,
+          "label": "DownloadBudget"
+        },
+        {
+          "path": "CH-VideoScript.py",
+          "line": 909,
+          "end_line": 931,
+          "label": "reserve before download"
+        }
       ]
     },
     {
@@ -88,8 +162,18 @@
       "sublabel": "measure, decide, write",
       "explanation": "Offset v2: measures with method A and cross-checks with method B, asks sync_policy whether the value may be written, holds hand-set values, then backs up and byte-patches only video_start_time and merges the result into video_meta.json. Never modifies video files.",
       "sources": [
-        { "path": "sync_apply.py", "line": 114, "end_line": 217, "label": "apply()" },
-        { "path": "CH-VideoScript.py", "line": 1168, "end_line": 1195, "label": "v2 replaces v1 when importable" }
+        {
+          "path": "sync_apply.py",
+          "line": 205,
+          "end_line": 256,
+          "label": "apply()"
+        },
+        {
+          "path": "CH-VideoScript.py",
+          "line": 603,
+          "end_line": 635,
+          "label": "v2 replaces v1 when importable"
+        }
       ]
     },
     {
@@ -99,9 +183,24 @@
       "sublabel": "method A + method B",
       "explanation": "Method A: onset-envelope cross-correlation over windows with a consensus. Method B: an independent band-pass envelope estimate; the two agree when within 30 ms.",
       "sources": [
-        { "path": "offset_v2.py", "line": 473, "end_line": 495, "label": "compute_offset_v2" },
-        { "path": "offset_envelope.py", "line": 77, "end_line": 90, "label": "compute_offset_envelope" },
-        { "path": "sync_apply.py", "line": 97, "end_line": 111, "label": "_measure (cached)" }
+        {
+          "path": "offset_v2.py",
+          "line": 491,
+          "end_line": 507,
+          "label": "compute_offset_v2"
+        },
+        {
+          "path": "offset_envelope.py",
+          "line": 77,
+          "end_line": 90,
+          "label": "compute_offset_envelope"
+        },
+        {
+          "path": "sync_apply.py",
+          "line": 97,
+          "end_line": 111,
+          "label": "_measure (cached)"
+        }
       ]
     },
     {
@@ -111,7 +210,12 @@
       "sublabel": "never-overwrite rule",
       "explanation": "Pure decision table (no I/O): confidence bands, agreement with the existing value, and extra confidence needed to replace a recorded v2 value.",
       "sources": [
-        { "path": "sync_policy.py", "line": 1, "end_line": 40, "label": "decide_write" }
+        {
+          "path": "sync_policy.py",
+          "line": 30,
+          "end_line": 82,
+          "label": "decide_write"
+        }
       ]
     },
     {
@@ -121,9 +225,24 @@
       "sublabel": "backup + manifest + patch",
       "explanation": "Copies each file into a run folder with an fsynced manifest before changing it, then patches only the video_start_time line. restore_backup.py replays the manifest to undo a run.",
       "sources": [
-        { "path": "backup_tools.py", "line": 75, "end_line": 155, "label": "BackupSession" },
-        { "path": "backup_tools.py", "line": 195, "end_line": 218, "label": "write_video_start_time" },
-        { "path": "restore_backup.py", "line": 100, "end_line": 147, "label": "restore" }
+        {
+          "path": "backup_tools.py",
+          "line": 75,
+          "end_line": 153,
+          "label": "BackupSession"
+        },
+        {
+          "path": "backup_tools.py",
+          "line": 195,
+          "end_line": 218,
+          "label": "write_video_start_time"
+        },
+        {
+          "path": "restore_backup.py",
+          "line": 100,
+          "end_line": 145,
+          "label": "restore"
+        }
       ]
     },
     {
@@ -133,8 +252,24 @@
       "sublabel": "song.ini, audio, video.*, video_meta.json",
       "explanation": "One folder per song (default M:\\_Organized\\Songs). Folders named [dupN] or under _needs_review / _duplicates_review are skipped.",
       "sources": [
-        { "path": "CH-VideoScript.py", "line": 123, "end_line": 135, "label": "skipped folders" },
-        { "path": "CH-VideoScript.py", "line": 459, "end_line": 490, "label": "save_video_metadata" }
+        {
+          "path": "CH-VideoScript.py",
+          "line": 134,
+          "end_line": 137,
+          "label": "skipped folders"
+        },
+        {
+          "path": "video_meta.py",
+          "line": 59,
+          "end_line": 88,
+          "label": "save_video_metadata"
+        },
+        {
+          "path": "song_ini.py",
+          "line": 19,
+          "end_line": 85,
+          "label": "byte-safe song.ini patch"
+        }
       ]
     },
     {
@@ -144,8 +279,24 @@
       "sublabel": "api.enchor.us",
       "explanation": "Chart metadata lookup used by --enrich-metadata (fills blank song.ini year/genre/charter/album) and by dedupe_report.py.",
       "sources": [
-        { "path": "chorus_client.py", "line": 18, "end_line": 82, "label": "search_by_artist_title" },
-        { "path": "CH-VideoScript.py", "line": 1082, "end_line": 1133, "label": "fill_song_ini_metadata" }
+        {
+          "path": "chorus_client.py",
+          "line": 28,
+          "end_line": 82,
+          "label": "search_by_artist_title"
+        },
+        {
+          "path": "CH-VideoScript.py",
+          "line": 514,
+          "end_line": 562,
+          "label": "fill_song_ini_metadata"
+        },
+        {
+          "path": "song_ini.py",
+          "line": 113,
+          "end_line": 188,
+          "label": "patch_song_ini_keys"
+        }
       ]
     },
     {
@@ -155,9 +306,24 @@
       "sublabel": "overnight runner",
       "explanation": "Library-wide batch: resync existing videos, screen them (report only), and download for folders without a video under the budget. Dry run unless --apply.",
       "sources": [
-        { "path": "tools/run_library.py", "line": 1, "end_line": 21, "label": "phases" },
-        { "path": "tools/run_library.py", "line": 220, "end_line": 229, "label": "resync" },
-        { "path": "tools/run_library.py", "line": 341, "end_line": 345, "label": "download budget" }
+        {
+          "path": "tools/run_library.py",
+          "line": 1,
+          "end_line": 21,
+          "label": "phases"
+        },
+        {
+          "path": "tools/run_library.py",
+          "line": 236,
+          "end_line": 257,
+          "label": "resync"
+        },
+        {
+          "path": "tools/run_library.py",
+          "line": 372,
+          "end_line": 418,
+          "label": "download budget"
+        }
       ]
     },
     {
@@ -167,32 +333,189 @@
       "sublabel": "watch, nudge, save",
       "explanation": "Plays a clip with chart notes beside the video at the written offset; +/- nudge and w saves through backup_tools and marks manual_offset_ms so a re-sync holds it.",
       "sources": [
-        { "path": "tools/review_offsets.py", "line": 1, "end_line": 29, "label": "purpose" },
-        { "path": "tools/review_offsets.py", "line": 69, "end_line": 74, "label": "save_offset" },
-        { "path": "sync_apply.py", "line": 181, "end_line": 183, "label": "held_manual" }
+        {
+          "path": "tools/review_offsets.py",
+          "line": 1,
+          "end_line": 13,
+          "label": "purpose"
+        },
+        {
+          "path": "tools/review_offsets.py",
+          "line": 69,
+          "end_line": 74,
+          "label": "save_offset"
+        },
+        {
+          "path": "chart_notes.py",
+          "line": 106,
+          "end_line": 120,
+          "label": "note times for the highway"
+        }
+      ]
+    },
+    {
+      "id": "maint",
+      "type": "backend",
+      "label": "Maintenance scripts",
+      "sublabel": "chart names, duplicates",
+      "explanation": "One-off library clean-ups outside the main run: clonehero_video_offset.py renames ID-suffixed chart files (--scan-chart-names), and dedupe_report.py finds duplicate songs by audio fingerprint and moves the extras aside. Neither deletes anything.",
+      "sources": [
+        {
+          "path": "clonehero_video_offset.py",
+          "line": 406,
+          "end_line": 470,
+          "label": "process_chart_folder_names"
+        },
+        {
+          "path": "dedupe_report.py",
+          "line": 391,
+          "end_line": 460,
+          "label": "generate_dedupe_report"
+        },
+        {
+          "path": "dedupe_report.py",
+          "line": 281,
+          "end_line": 281,
+          "label": "move_to_duplicates_review"
+        }
       ]
     }
   ],
   "connections": [
-    { "id": "player-cli", "from": "player", "to": "cli", "label": "prompts + answers", "variant": "emphasis" },
-    { "id": "cli-sheet", "from": "cli", "to": "sheet", "label": "fetch CSV" },
-    { "id": "cli-youtube", "from": "cli", "to": "youtube", "label": "search + download", "variant": "emphasis" },
-    { "id": "cli-screen", "from": "cli", "to": "screen", "label": "rank results" },
-    { "id": "cli-budget", "from": "cli", "to": "budget", "label": "reserve slot" },
-    { "id": "cli-library", "from": "cli", "to": "library", "label": "video + sheet offset", "variant": "emphasis" },
-    { "id": "cli-sync", "from": "cli", "to": "sync", "label": "no sheet offset", "variant": "emphasis" },
-    { "id": "sync-offset", "from": "sync", "to": "offset", "label": "measure" },
-    { "id": "sync-policy", "from": "sync", "to": "policy", "label": "may write?", "variant": "security" },
-    { "id": "sync-backup", "from": "sync", "to": "backup", "label": "write offset" },
-    { "id": "backup-library", "from": "backup", "to": "library", "label": "patch song.ini" },
-    { "id": "cli-chorus", "from": "cli", "to": "chorus", "label": "--enrich-metadata", "variant": "dashed" },
-    { "id": "runner-sync", "from": "runner", "to": "sync", "label": "resync phase", "variant": "dashed" },
-    { "id": "runner-youtube", "from": "runner", "to": "youtube", "label": "capped downloads", "variant": "dashed" },
-    { "id": "review-backup", "from": "review", "to": "backup", "label": "save nudge", "variant": "dashed" }
+    {
+      "id": "player-cli",
+      "from": "player",
+      "to": "cli",
+      "label": "prompts + answers",
+      "variant": "emphasis"
+    },
+    {
+      "id": "cli-sheet",
+      "from": "cli",
+      "to": "sheet",
+      "label": "fetch CSV"
+    },
+    {
+      "id": "cli-youtube",
+      "from": "cli",
+      "to": "youtube",
+      "label": "search + download",
+      "variant": "emphasis"
+    },
+    {
+      "id": "cli-screen",
+      "from": "cli",
+      "to": "screen",
+      "label": "rank results"
+    },
+    {
+      "id": "cli-budget",
+      "from": "cli",
+      "to": "budget",
+      "label": "reserve slot"
+    },
+    {
+      "id": "cli-library",
+      "from": "cli",
+      "to": "library",
+      "label": "video + sheet offset",
+      "variant": "emphasis"
+    },
+    {
+      "id": "cli-sync",
+      "from": "cli",
+      "to": "sync",
+      "label": "no sheet offset",
+      "variant": "emphasis"
+    },
+    {
+      "id": "sync-offset",
+      "from": "sync",
+      "to": "offset",
+      "label": "measure"
+    },
+    {
+      "id": "sync-policy",
+      "from": "sync",
+      "to": "policy",
+      "label": "may write?",
+      "variant": "security"
+    },
+    {
+      "id": "sync-backup",
+      "from": "sync",
+      "to": "backup",
+      "label": "write offset"
+    },
+    {
+      "id": "backup-library",
+      "from": "backup",
+      "to": "library",
+      "label": "patch song.ini"
+    },
+    {
+      "id": "cli-chorus",
+      "from": "cli",
+      "to": "chorus",
+      "label": "--enrich-metadata",
+      "variant": "dashed"
+    },
+    {
+      "id": "runner-sync",
+      "from": "runner",
+      "to": "sync",
+      "label": "resync phase",
+      "variant": "dashed"
+    },
+    {
+      "id": "runner-youtube",
+      "from": "runner",
+      "to": "youtube",
+      "label": "capped downloads",
+      "variant": "dashed"
+    },
+    {
+      "id": "review-backup",
+      "from": "review",
+      "to": "backup",
+      "label": "save nudge",
+      "variant": "dashed"
+    },
+    {
+      "id": "maint-library",
+      "from": "maint",
+      "to": "library",
+      "label": "rename / move dupes",
+      "variant": "dashed"
+    }
   ],
   "cards": [
-    { "dot": "emerald", "title": "Default run", "items": ["Sample, pick a threshold, rate every folder", "Download at or above it; queue the rest for review", "Sheet offset if present, else measured offset v2"] },
-    { "dot": "rose", "title": "Safety", "items": ["Every song.ini change is backed up first", "Hand-set and manual offsets are held, not overwritten", "Video files are never modified by sync"] },
-    { "dot": "cyan", "title": "Other entry points", "items": ["--scan-chart-names: fix ID-suffixed chart files", "dedupe_report.py: find and move duplicate charts", "restore_backup.py: undo a run from its manifest"] }
+    {
+      "dot": "emerald",
+      "title": "Default run",
+      "items": [
+        "Sample, pick a threshold, rate every folder",
+        "Download at or above it; queue the rest for review",
+        "Sheet offset if present, else measured offset v2"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "Safety",
+      "items": [
+        "Every song.ini change is backed up first",
+        "Hand-set and manual offsets are held, not overwritten",
+        "Video files are never modified by sync"
+      ]
+    },
+    {
+      "dot": "cyan",
+      "title": "Other entry points",
+      "items": [
+        "--scan-chart-names: fix ID-suffixed chart files",
+        "dedupe_report.py: find and move duplicate charts",
+        "restore_backup.py: undo a run from its manifest"
+      ]
+    }
   ]
 }

@@ -4,6 +4,7 @@
 # breaks scipy's C extensions on Python 3.14, and numpy 2.5+ breaks numba (a librosa
 # dependency, which audio-offset-finder itself uses internally for MFCC computation).
 
+import fnmatch
 import json
 import os
 import re
@@ -15,6 +16,7 @@ from pathlib import Path
 import logging
 from logging.handlers import RotatingFileHandler
 from audio_offset_finder.audio_offset_finder import find_offset_between_files
+from sheet_lookup import normalize_lookup_value
 
 handler = RotatingFileHandler('clonehero_offset.log', maxBytes=1_000_000, backupCount=5)
 logging.basicConfig(level=logging.INFO, handlers=[handler], format='%(asctime)s - %(levelname)s - %(message)s')
@@ -77,6 +79,17 @@ def find_video_file(song_dir):
 CANONICAL_CHART_NAMES = {'song.ini', 'notes.chart', 'notes.mid'}
 
 
+def _files_matching(song_dir, pattern):
+    """Files in song_dir whose lower-cased name matches pattern, sorted by name.
+
+    Same result on every OS (Path.glob() is case-sensitive outside Windows).
+    """
+    return sorted(
+        (p for p in song_dir.iterdir() if p.is_file() and fnmatch.fnmatchcase(p.name.lower(), pattern)),
+        key=lambda p: p.name,
+    )
+
+
 def scan_song_folder_chart_names(song_dir):
     """Detect (but do not verify or rename) ID-suffixed chart filenames.
 
@@ -95,17 +108,20 @@ def scan_song_folder_chart_names(song_dir):
     actually matches the folder's stated song (Tasks 2/3), and the rename/
     collision/relocation logic (Task 4), are separate steps layered on top.
     """
-    ini_files = sorted(song_dir.glob('*.ini'))
+    #Match names case-insensitively in code rather than with Path.glob(), which
+    #is case-insensitive on Windows but case-sensitive on Linux/macOS -- so
+    #'Notes.Chart' was found on one OS and missed on the other.
+    ini_files = _files_matching(song_dir, '*.ini')
     if not ini_files:
         return {'status': 'no_ini', 'detail': ''}
     if len(ini_files) > 1:
         return {'status': 'ambiguous', 'detail': ', '.join(p.name for p in ini_files)}
     ini_file = ini_files[0]
 
-    chart_candidates = (
-        sorted(song_dir.glob('notes.chart')) + sorted(song_dir.glob('notes_*.chart'))
-        + sorted(song_dir.glob('notes.mid')) + sorted(song_dir.glob('notes_*.mid'))
-    )
+    chart_candidates = [
+        p for pattern in ('notes.chart', 'notes_*.chart', 'notes.mid', 'notes_*.mid')
+        for p in _files_matching(song_dir, pattern)
+    ]
     if len(chart_candidates) > 1:
         return {'status': 'ambiguous', 'detail': ', '.join(p.name for p in chart_candidates)}
     chart_file = chart_candidates[0] if chart_candidates else None
@@ -123,13 +139,9 @@ def scan_song_folder_chart_names(song_dir):
     return {'status': 'ok', 'detail': f'{ini_file.name}, {chart_file.name}'}
 
 
-#Duplicated from CH-VideoScript.py's normalize_lookup_value() rather than
-#imported, to avoid a circular import (CH-VideoScript.py imports FROM this
-#module). Keep in sync if that logic ever changes.
-def _normalize_for_match(value):
-    if value is None:
-        return ''
-    return re.sub(r'[^a-z0-9]+', ' ', str(value).strip().lower()).strip()
+#Shared with CH-VideoScript.py: it now lives in sheet_lookup.py (no circular
+#import), so the two can't drift apart.
+_normalize_for_match = normalize_lookup_value
 
 
 #Both Name AND Artist must independently clear this -- set higher than the

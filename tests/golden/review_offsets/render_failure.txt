@@ -1,0 +1,43 @@
+--- stdout ---
+
+[1/6] Broken Song
+  FAILED to read song: notes.chart unreadable
+
+[2/6] Nudge Me
+  before -1000  ->  now -900
+  guitar chart, preview starts at 9.5s
+  FAILED: ffmpeg died
+
+[3/6] Save Fails
+  before 0  ->  now 250
+  guitar chart, preview starts at 9.5s
+  250 ms  y=good n=bad r=replay g=game o=old +/-[ms]=nudge w=save s=skip q=quit: <y>
+
+[4/6] Bad One
+  before None  ->  now 120
+  guitar chart, preview starts at 9.5s
+  120 ms  y=good n=bad r=replay g=game o=old +/-[ms]=nudge w=save s=skip q=quit: <s>
+
+[5/6] Quit Here
+  before 50  ->  now 60
+  guitar chart, preview starts at 9.5s
+  60 ms  y=good n=bad r=replay g=game o=old +/-[ms]=nudge w=save s=skip q=quit: <s>
+
+[6/6] Never Reached
+  before 1  ->  now 0
+  guitar chart, preview starts at 9.5s
+  0 ms  y=good n=bad r=replay g=game o=old +/-[ms]=nudge w=save s=skip q=quit: <q>
+--- calls ---
+load_written ['Discord (EuroChaos', 'Blue Water Dance', 'You Give Love a Bad Name (RB3', 'The Last Sound', 'Freezepop - Doppel', 'A Bullet in the Head', 'At The Door (3-UP)', 'You Will Leave a Mark']
+render Nudge Me offset=-900 start=9.500 game=False part=guitar
+render Save Fails offset=250 start=9.500 game=False part=guitar
+play '250 ms - Save Fails'
+render Bad One offset=120 start=9.500 game=False part=guitar
+play '120 ms - Bad One'
+render Quit Here offset=60 start=9.500 game=False part=guitar
+play '60 ms - Quit Here'
+render Never Reached offset=0 start=9.500 game=False part=guitar
+play '0 ms - Never Reached'
+--- results ---
+verdict,old_ms,new_ms,folder
+good,0,250,L:/Songs/Save Fails

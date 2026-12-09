@@ -1,0 +1,6 @@
+exit=None
+--- stdout ---
+<LIB>
+
+--- calls ---
+CALL scan_and_fix_chart_library ['lib'] [('dry_run', True)]

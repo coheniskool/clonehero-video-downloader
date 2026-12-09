@@ -24,3 +24,6 @@ local_config.py
 # video-sync run artifacts
 backups/
 runs/
+
+# Coverage data
+.coverage

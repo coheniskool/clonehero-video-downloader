@@ -1,0 +1,7 @@
+exit=None
+--- stdout ---
+<LIB>
+
+--enrich-metadata requires the offset-detection dependencies (see the warning above).
+--- calls ---
+

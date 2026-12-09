@@ -1,0 +1,6 @@
+exit=None
+--- stdout ---
+<LIB>
+
+--- calls ---
+CALL enrich_song_ini_metadata_library ['lib'] [('dry_run', True)]

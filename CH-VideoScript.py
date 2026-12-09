@@ -3,21 +3,25 @@ from __future__ import unicode_literals
 import yt_dlp
 
 import chorus_client
+#Split out of this file (SPEC-archify-fixes); re-imported so every name stays reachable as CH.<name>.
+from sampling import (calculate_cochran_sample_size, print_sample_confidence, select_random_sample,
+                      summarize_confidence_statistics)
+from sheet_lookup import (SPREADSHEET_URL, extract_video_url, find_sheet_match, load_sheet_rows,
+                          normalize_lookup_value, parse_offset)
+from song_ini import patch_song_ini, patch_song_ini_keys, sanitize_chorus_field
+from video_meta import (MAX_PLAUSIBLE_OFFSET_FRACTION, SETTLED_OFFSET_STATUSES, VIDEO_METADATA_FILENAME,
+                        detect_edition_marker, is_offset_magnitude_plausible, is_offset_settled,
+                        load_edition_flag, load_existing_video_confidence, load_offset_metadata,
+                        save_offset_metadata, save_video_metadata)
 
 import argparse
 import csv
-import io
-import json
-import math
 import os
-import random
 import re
-import statistics
 import subprocess
 import sys
 import tempfile
-import urllib.request
-from datetime import datetime, timezone
+from dataclasses import dataclass
 from difflib import SequenceMatcher
 from pathlib import Path
 
@@ -62,7 +66,6 @@ _DIFFICULTY_RESULT_RE = re.compile(
 )
 
 VIDEO_FILE_EXTENSIONS = {".mp4", ".mkv", ".webm", ".avi", ".mov", ".m4v", ".flv", ".mp3", ".m4a"}
-VIDEO_METADATA_FILENAME = "video_meta.json"
 search_failures = 0
 
 #Default answer to the library-path prompt at startup (press Enter to accept it).
@@ -275,13 +278,6 @@ def parse_folder_name(folder_name: str) -> tuple[str, str]:
     return artist, title
 
 
-def normalize_lookup_value(value: str) -> str:
-    """Normalize artist/song values for matching against spreadsheet rows."""
-    if value is None:
-        return ""
-    return re.sub(r"[^a-z0-9]+", " ", str(value).strip().lower()).strip()
-
-
 def has_existing_video(song_folder: str) -> tuple[bool, Path | None]:
     """Return whether a song folder already contains a video file and the path to it."""
     folder = Path(song_folder)
@@ -417,181 +413,6 @@ def scan_and_fix_video_library(home_folder: str) -> None:
     print()
 
 
-def load_existing_video_confidence(song_folder: str) -> int | None:
-    """Load the stored confidence for a previously downloaded video, if available."""
-    metadata_path = Path(song_folder) / VIDEO_METADATA_FILENAME
-    if not metadata_path.exists():
-        return None
-
-    try:
-        with metadata_path.open("r", encoding="utf-8") as handle:
-            data = json.load(handle)
-        confidence = data.get("confidence")
-        return int(confidence) if confidence is not None else None
-    except (OSError, TypeError, ValueError, json.JSONDecodeError):
-        return None
-
-
-#Real evidence (2026-07-14): "Weezer - My Name Is Jonas (2024 Remaster)" and
-#"My Chemical Romance - Helena [Official Music Video - 4K Film Restored]" both
-#produced offsets of 60-90% of the song's own length -- a remaster/restoration
-#is very likely re-timed from the original release the chart's backing track
-#was built against, which a simple linear time-shift can't reconcile. This
-#doesn't fix the underlying cross-correlation limitation, but flags the risk
-#before a confidently-wrong offset gets written.
-_EDITION_MARKER_RE = re.compile(
-    r"\b(remaster(?:ed)?|restored|extended(?:\s+edition)?|director'?s?\s*cut|"
-    r"\d*\w*\s*anniversary\s*edition|special\s*edition|alternate\s*(?:version|cut|take)|"
-    r"redux|reissue)\b",
-    re.IGNORECASE,
-)
-
-
-def detect_edition_marker(title: str | None) -> str | None:
-    """Return the matched edition-marker keyword (lowercased) if a video title
-    suggests a different cut/timing than a plain official video, else None."""
-    if not title:
-        return None
-    match = _EDITION_MARKER_RE.search(title)
-    return match.group(1).lower() if match else None
-
-
-def save_video_metadata(song_folder: str, confidence: int, url: str, title: str | None = None) -> None:
-    """Persist metadata for the downloaded video so future runs can decide whether to replace it."""
-    metadata_path = Path(song_folder) / VIDEO_METADATA_FILENAME
-    #Merge into any existing file: other keys (offset, offset_v2, chart_rename_*) must survive.
-    metadata: dict = {}
-    if metadata_path.exists():
-        try:
-            loaded = json.loads(metadata_path.read_text(encoding="utf-8"))
-            if isinstance(loaded, dict):
-                metadata = loaded
-        except (OSError, ValueError):
-            metadata = {}
-    metadata["confidence"] = confidence
-    metadata["url"] = url
-    if title is not None:
-        metadata["title"] = title
-        edition_flag = detect_edition_marker(title)
-        if edition_flag:
-            metadata["edition_flag"] = edition_flag
-        else:
-            metadata.pop("edition_flag", None)  # stale flag from a previous video's title
-    fd, tmp_path = tempfile.mkstemp(dir=song_folder, suffix=".json")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(metadata, handle, indent=2)
-        os.replace(tmp_path, metadata_path)
-    except Exception:
-        if os.path.exists(tmp_path):
-            os.remove(tmp_path)
-        raise
-
-
-def load_edition_flag(song_folder: str) -> str | None:
-    """Return the persisted edition-marker flag for a folder's downloaded video, if any."""
-    metadata_path = Path(song_folder) / VIDEO_METADATA_FILENAME
-    if not metadata_path.exists():
-        return None
-    try:
-        with metadata_path.open("r", encoding="utf-8") as handle:
-            data = json.load(handle)
-        return data.get("edition_flag")
-    except (OSError, TypeError, ValueError, json.JSONDecodeError):
-        return None
-
-
-#Real evidence (2026-07-14): three Test-library songs computed offsets of
-#-145632ms/-306032ms/-153840ms against song lengths of 207619/338000/206600ms
-#-- 60-90% of the song's own length -- with confidence scores (3.3-6.2) that
-#otherwise clear the acceptance threshold. When video and song durations are
-#close, a genuine sync offset should be a small fraction of the song length
-#(a few seconds of intro/outro padding), not the majority of it.
-MAX_PLAUSIBLE_OFFSET_FRACTION = 0.3
-
-
-def is_offset_magnitude_plausible(offset_ms: int, song_length_ms: int | None) -> bool:
-    """False if the offset's magnitude exceeds MAX_PLAUSIBLE_OFFSET_FRACTION of the song length.
-
-    Never blocks when song_length_ms is missing/zero -- nothing to sanity-check
-    against, so this guardrail simply doesn't apply rather than failing closed
-    on incomplete data.
-    """
-    if not song_length_ms or song_length_ms <= 0:
-        return True
-    return abs(offset_ms) <= MAX_PLAUSIBLE_OFFSET_FRACTION * song_length_ms
-
-
-#Offset statuses that represent a completed, meaningful attempt -- re-running against
-#the same video/audio without any change would just recompute the same result, so
-#these are skipped on rerun. "error" is deliberately excluded: it represents an
-#unexpected failure (ffmpeg crash, transient I/O error, etc.) that may not recur,
-#so it's always retried on the next run.
-SETTLED_OFFSET_STATUSES = (
-    "written", "low_confidence", "no_reference_audio", "vfr_exceeds_window",
-    "implausible_magnitude", "edition_mismatch_risk",
-)
-
-
-def load_offset_metadata(song_folder: str) -> dict | None:
-    """Load the stored offset-detection result for a song folder, if available."""
-    metadata_path = Path(song_folder) / VIDEO_METADATA_FILENAME
-    if not metadata_path.exists():
-        return None
-    try:
-        with metadata_path.open("r", encoding="utf-8") as handle:
-            data = json.load(handle)
-        return data.get("offset")
-    except (OSError, TypeError, ValueError, json.JSONDecodeError):
-        return None
-
-
-def is_offset_settled(song_folder: str) -> bool:
-    """Return True if a prior offset attempt already reached a settled status."""
-    offset_meta = load_offset_metadata(song_folder)
-    if not offset_meta:
-        return False
-    return offset_meta.get("status") in SETTLED_OFFSET_STATUSES
-
-
-def save_offset_metadata(song_folder: str, offset_ms: int, confidence: float, status: str, source: str = "computed") -> None:
-    """Persist an offset-detection result into video_meta.json, merging with existing fields.
-
-    Merges rather than overwrites so this never clobbers the video-match confidence/url
-    save_video_metadata() already wrote for the same folder. source is "computed" (the
-    audio-correlation path) or "spreadsheet" (a pre-vetted offset from the lookup sheet)
-    -- both are settled once written, but the source is worth keeping for the library report.
-    """
-    metadata_path = Path(song_folder) / VIDEO_METADATA_FILENAME
-    metadata: dict = {}
-    if metadata_path.exists():
-        try:
-            with metadata_path.open("r", encoding="utf-8") as handle:
-                metadata = json.load(handle)
-        except (OSError, TypeError, ValueError, json.JSONDecodeError):
-            metadata = {}
-
-    metadata["offset"] = {
-        "offset_ms": offset_ms,
-        "confidence": confidence,
-        "status": status,
-        "source": source,
-        "updated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-    }
-
-    #atomic write -- this file is also read by the video-match confidence logic, so a
-    #half-written file from a crash mid-write would corrupt both concerns, not just this one.
-    fd, tmp_path = tempfile.mkstemp(dir=song_folder, suffix=".json")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump(metadata, f, indent=2)
-        os.replace(tmp_path, metadata_path)
-    except Exception:
-        if os.path.exists(tmp_path):
-            os.remove(tmp_path)
-        raise
-
-
 LIBRARY_REPORT_FILENAME = "library_status_report.csv"
 LIBRARY_REPORT_FIELDNAMES = [
     "folder", "artist", "title",
@@ -664,395 +485,6 @@ def generate_library_report(home_folder: str, output_path: str | None = None) ->
             os.remove(tmp_path)
         raise
     return report_path
-
-
-def select_random_sample(items: list[dict[str, object]], sample_size: int = 3) -> list[dict[str, object]]:
-    """Return a random sample of items for threshold review."""
-    if sample_size <= 0:
-        return list(items)
-    # Ensure we always return a random selection. If sample_size >= len(items)
-    # use random.sample with k=len(items) which returns a randomized permutation.
-    k = min(sample_size, len(items))
-    return random.sample(items, k)
-
-
-def calculate_cochran_sample_size(
-    population_size: int,
-    confidence_level: float = 0.95,
-    margin_of_error: float = 0.1,
-    proportion: float = 0.5,
-) -> int:
-    """Calculate the Cochran sample size for the given population and confidence interval."""
-    if population_size <= 0:
-        return 0
-
-    z_scores = {
-        0.90: 1.645,
-        0.95: 1.96,
-        0.99: 2.576,
-    }
-    z = z_scores.get(confidence_level, 1.96)
-    q = 1.0 - proportion
-    n0 = (z**2 * proportion * q) / (margin_of_error**2)
-
-    if population_size <= n0:
-        corrected = n0 / (1 + ((n0 - 1) / population_size))
-    else:
-        corrected = n0
-
-    return min(population_size, max(1, math.ceil(corrected)))
-
-
-def summarize_confidence_statistics(confidence_values: list[int]) -> dict[str, object]:
-    """Return descriptive statistics for a list of confidence scores."""
-    if not confidence_values:
-        return {
-            'count': 0,
-            'mean': 0.0,
-            'median': 0.0,
-            'mode': 'n/a',
-            'std_dev': 0.0,
-            'min': 0,
-            'max': 0,
-        }
-
-    try:
-        mode_value = statistics.mode(confidence_values)
-    except statistics.StatisticsError:
-        mode_value = 'multiple'
-
-    std_dev = statistics.stdev(confidence_values) if len(confidence_values) > 1 else 0.0
-    return {
-        'count': len(confidence_values),
-        'mean': statistics.mean(confidence_values),
-        'median': statistics.median(confidence_values),
-        'mode': mode_value,
-        'std_dev': std_dev,
-        'min': min(confidence_values),
-        'max': max(confidence_values),
-    }
-
-
-def print_sample_confidence(sample_items: list[dict[str, object]], population_size: int, sample_size: int) -> None:
-    """Print a sample of confidence ratings with statistics for threshold selection."""
-    if not sample_items:
-        return
-
-    # Collect numeric confidences while ignoring None or invalid values
-    confidence_values: list[int] = []
-    for item in sample_items:
-        try:
-            val = item.get('confidence')
-            if val is None:
-                continue
-            confidence_values.append(int(val))
-        except (TypeError, ValueError):
-            continue
-
-    stats = summarize_confidence_statistics(confidence_values)
-
-    print(f"Sampling {len(sample_items)} of {population_size} rated videos for threshold guidance.")
-    print("Cochran sample size estimate for 95% confidence interval used to select the sample.")
-    print("Confidence summary:")
-    print(f"  Mean confidence: {stats['mean']:.1f}")
-    print(f"  Median confidence: {stats['median']:.1f}")
-    print(f"  Mode confidence: {stats['mode']}")
-    print(f"  Std dev: {stats['std_dev']:.1f}")
-    print(f"  Range: {stats['min']} - {stats['max']}")
-    print("-" * 70)
-
-    for item in sample_items:
-        best_match = item.get("best_match") or {}
-        conf = item.get('confidence')
-        conf_display = f"{conf}/100" if conf is not None else "N/A"
-        print(f"Folder: {item['folder']}")
-        print(f"  Query: {item.get('query', '')}")
-        print(f"  Best match: {best_match.get('title', 'N/A')}")
-        print(f"  Confidence: {conf_display}")
-        print(f"  Reason: {best_match.get('reason', 'no reason')}")
-        print()
-
-
-SPREADSHEET_URL = "https://docs.google.com/spreadsheets/d/1QJ7wotWFoNNSwzIIIAGRcf4WAaYz1pXjhljYSk5h9DI/export?format=csv&gid=0"
-
-
-def load_sheet_rows(spreadsheet_url: str = SPREADSHEET_URL) -> list[dict[str, str]]:
-    """Load the public Google Sheets export as rows using the CSV export endpoint."""
-    with urllib.request.urlopen(spreadsheet_url, timeout=30) as response:
-        csv_text = response.read().decode("utf-8-sig")
-
-    reader = csv.reader(io.StringIO(csv_text))
-    header: list[str] | None = None
-    rows: list[dict[str, str]] = []
-
-    for raw_row in reader:
-        values = [cell.strip() for cell in raw_row]
-        if not values:
-            continue
-
-        normalized = [cell.lower() for cell in values]
-        if header is None and "artist" in normalized and "song" in normalized and "offset" in normalized:
-            header = values
-            continue
-
-        if header is None:
-            continue
-
-        row = {}
-        for idx, column_name in enumerate(header):
-            row[column_name] = values[idx] if idx < len(values) else ""
-
-        if not any(cell for cell in row.values()):
-            continue
-
-        rows.append(row)
-
-    return rows
-
-
-def find_sheet_match(rows: list[dict[str, str]], search_artist: str, search_title: str) -> dict[str, str] | None:
-    """Find the best spreadsheet row that matches the folder artist/title."""
-    search_artist_norm = normalize_lookup_value(search_artist)
-    search_title_norm = normalize_lookup_value(search_title)
-
-    if not search_title_norm:
-        return None
-
-    best_match: dict[str, str] | None = None
-    best_score = -1
-    last_artist = ""
-
-    for row in rows:
-        artist = (row.get("Artist") or row.get("artist") or "").strip()
-        title = (row.get("Song") or row.get("song") or "").strip()
-        if not title:
-            continue
-
-        if artist:
-            last_artist = artist
-        elif last_artist:
-            artist = last_artist
-
-        artist_norm = normalize_lookup_value(artist)
-        title_norm = normalize_lookup_value(title)
-        score = 0
-
-        if search_artist_norm and artist_norm:
-            if search_artist_norm == artist_norm:
-                score += 50
-            elif search_artist_norm in artist_norm or artist_norm in search_artist_norm:
-                score += 25
-
-        if search_title_norm:
-            if search_title_norm == title_norm:
-                score += 50
-            else:
-                score += int(SequenceMatcher(None, search_title_norm, title_norm).ratio() * 30)
-
-        if score > best_score:
-            best_score = score
-            best_match = row
-
-    if best_score >= 50:
-        return best_match
-    return None
-
-
-def extract_video_url(row: dict[str, str]) -> str | None:
-    """Extract a direct video URL if a spreadsheet row includes one."""
-    for key in ("Video URL", "URL", "YouTube URL", "Video Source", "Source URL", "Link"):
-        value = row.get(key, "") or ""
-        if not value:
-            continue
-        if "http" in value.lower():
-            match = re.search(r"https?://\S+", value)
-            if match:
-                return match.group(0).rstrip(".,;:)")
-    return None
-
-
-def parse_offset(value: str | None) -> int | None:
-    """Extract a numeric offset from a spreadsheet cell, if present."""
-    if value is None:
-        return None
-    match = re.search(r"-?\d+", str(value))
-    return int(match.group(0)) if match else None
-
-
-_VIDEO_START_TIME_LINE_RE = re.compile(r"^([ \t]*)video_start_time([ \t]*=[ \t]*).*?(\r\n|\r|\n|$)", re.IGNORECASE)
-_SONG_SECTION_LINE_RE = re.compile(r"^[ \t]*\[song\][ \t]*(\r\n|\r|\n|$)", re.IGNORECASE)
-
-
-def patch_song_ini(song_folder: str, offset_ms: int) -> Path | None:
-    """Write offset_ms to the song's video_start_time key, touching nothing else.
-
-    Unlike the update_ini_with_offset() this replaces, it never matches the
-    chart-internal offset/song_offset/video_offset keys -- only video_start_time,
-    case-insensitively. Every other line is preserved byte-for-byte, including
-    the file's existing CRLF-vs-LF convention. Writes atomically (temp file +
-    os.replace) so a failure mid-write can't corrupt the ini.
-    """
-    folder = Path(song_folder)
-    ini_files = sorted(folder.glob("*.ini"))
-    if not ini_files:
-        return None
-    target = next((path for path in ini_files if path.name.lower() == "song.ini"), ini_files[0])
-
-    #newline="" disables universal-newline translation -- without it, read_text()
-    #silently converts CRLF to LF before we ever see it, corrupting the file's
-    #existing line-ending convention on every write.
-    with open(target, "r", encoding="utf-8", errors="ignore", newline="") as f:
-        original = f.read()
-    line_ending = "\r\n" if "\r\n" in original else "\n"
-
-    if not original.strip():
-        new_content = "[Song]{le}video_start_time = {offset}{le}".format(le=line_ending, offset=offset_ms)
-    else:
-        lines = original.splitlines(keepends=True)
-        updated = False
-        for i, line in enumerate(lines):
-            match = _VIDEO_START_TIME_LINE_RE.match(line)
-            if match:
-                indent, equals, terminator = match.group(1), match.group(2), match.group(3)
-                lines[i] = "{indent}video_start_time{eq}{offset}{term}".format(
-                    indent=indent, eq=equals, offset=offset_ms, term=terminator
-                )
-                updated = True
-                break
-
-        if not updated:
-            insert_at = None
-            section_terminator = line_ending
-            for i, line in enumerate(lines):
-                match = _SONG_SECTION_LINE_RE.match(line)
-                if match:
-                    insert_at = i + 1
-                    section_terminator = match.group(1) or line_ending
-                    break
-
-            if insert_at is not None:
-                lines.insert(insert_at, "video_start_time = {offset}{term}".format(offset=offset_ms, term=section_terminator))
-            else:
-                if lines and not lines[-1].endswith(("\n", "\r")):
-                    lines[-1] += line_ending
-                lines.append("[Song]{le}".format(le=line_ending))
-                lines.append("video_start_time = {offset}{le}".format(offset=offset_ms, le=line_ending))
-
-        new_content = "".join(lines)
-
-    fd, tmp_path = tempfile.mkstemp(dir=str(target.parent), suffix=".ini")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
-            f.write(new_content)
-        os.replace(tmp_path, target)
-    except Exception:
-        if os.path.exists(tmp_path):
-            os.remove(tmp_path)
-        raise
-    return target
-
-
-_UNSAFE_INI_CHARS_RE = re.compile(r"[\[\];#\r\n]")
-
-
-def sanitize_chorus_field(value: str | None) -> str | None:
-    """Reject a Chorus-sourced field value unless it's safe to splice into song.ini.
-
-    Chorus fields are spliced in via regex substitution, not parsed by
-    configparser -- an unsanitized value with a stray [, ], ;, #, or embedded
-    newline could corrupt the file or desync a later key. Rejects rather
-    than partially cleans, so a bad value never silently becomes a
-    different bad value. Returns None if the value is unsafe, non-string,
-    or empty after stripping; otherwise the stripped value, capped at 200
-    characters.
-    """
-    if not isinstance(value, str) or not value.strip():
-        return None
-    if _UNSAFE_INI_CHARS_RE.search(value):
-        return None
-    try:
-        value.encode("utf-8")
-    except UnicodeEncodeError:
-        return None
-    return value.strip()[:200]
-
-
-def patch_song_ini_keys(song_folder: str, updates: dict[str, str]) -> Path | None:
-    """Fill multiple song.ini keys in one atomic pass.
-
-    Generalizes patch_song_ini()'s byte-preserving regex + atomic-write
-    approach (which only ever touches video_start_time) to an arbitrary set
-    of keys. Every other line is preserved byte-for-byte, including the
-    file's existing CRLF-vs-LF convention. This function only performs the
-    mechanical patch -- deciding which keys are safe to fill (blank-only,
-    sanitized) is the caller's job (fill_song_ini_metadata()), matching
-    patch_song_ini()'s existing separation of concerns.
-    """
-    folder = Path(song_folder)
-    ini_files = sorted(folder.glob("*.ini"))
-    if not ini_files:
-        return None
-    target = next((path for path in ini_files if path.name.lower() == "song.ini"), ini_files[0])
-    if not updates:
-        return target
-
-    with open(target, "r", encoding="utf-8", errors="ignore", newline="") as f:
-        original = f.read()
-    line_ending = "\r\n" if "\r\n" in original else "\n"
-
-    lines = original.splitlines(keepends=True) if original.strip() else []
-    remaining = dict(updates)
-
-    for i, line in enumerate(lines):
-        if not remaining:
-            break
-        for key in list(remaining):
-            key_re = re.compile(r"^([ \t]*)" + re.escape(key) + r"([ \t]*=[ \t]*).*?(\r\n|\r|\n|$)", re.IGNORECASE)
-            match = key_re.match(line)
-            if match:
-                indent, equals, terminator = match.group(1), match.group(2), match.group(3)
-                lines[i] = "{indent}{key}{eq}{value}{term}".format(
-                    indent=indent, key=key, eq=equals, value=remaining.pop(key), term=terminator
-                )
-                break
-
-    if remaining:
-        insert_at = None
-        section_terminator = line_ending
-        for i, line in enumerate(lines):
-            match = _SONG_SECTION_LINE_RE.match(line)
-            if match:
-                insert_at = i + 1
-                section_terminator = match.group(1) or line_ending
-                break
-
-        new_lines = [
-            "{key} = {value}{term}".format(key=key, value=value, term=section_terminator)
-            for key, value in remaining.items()
-        ]
-        if insert_at is not None:
-            lines[insert_at:insert_at] = new_lines
-        else:
-            if lines and not lines[-1].endswith(("\n", "\r")):
-                lines[-1] += line_ending
-            lines.append("[Song]{le}".format(le=line_ending))
-            lines.extend(
-                "{key} = {value}{le}".format(key=key, value=value, le=line_ending)
-                for key, value in remaining.items()
-            )
-
-    new_content = "".join(lines)
-
-    fd, tmp_path = tempfile.mkstemp(dir=str(target.parent), suffix=".ini")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
-            f.write(new_content)
-        os.replace(tmp_path, target)
-    except Exception:
-        if os.path.exists(tmp_path):
-            os.remove(tmp_path)
-        raise
-    return target
 
 
 #Fields this feature will fill -- confirmed real Chorus Encore response fields
@@ -1183,23 +615,87 @@ def apply_audio_offset(song_folder: str, dry_run: bool = False, run_ctx=None) ->
     re-encode, never-overwrite policy, backup + byte-level ini patch. The v1 code below is the fallback.
     """
     if USE_SYNC_V2:
-        result = sync_apply.apply(song_folder, dry_run, run_ctx or (None if dry_run else sync_apply.default_run_ctx()))
-        decision = result.get("decision")
-        if dry_run and decision is not None:
-            print(f"  [dry-run] v2 offset {result.get('offset_ms')} conf={result.get('confidence', 0):.2f}: "
-                  f"{decision.status} ({decision.reason}) -- not written.")
-        elif result.get("written"):
-            print(f"  Offset v2 written for {Path(song_folder).name} (confidence={result.get('confidence', 0):.2f}).")
-        elif decision is not None:
-            print(f"  Offset v2 not written: {decision.status} ({decision.reason}).")
-        return bool(result.get("written"))
-
-    if not OFFSET_SUPPORT:
+        return _apply_offset_v2(song_folder, dry_run, run_ctx)
+    if not OFFSET_SUPPORT or is_offset_settled(song_folder):
         return False
+    return _apply_offset_v1(song_folder, dry_run)
 
-    if is_offset_settled(song_folder):
+
+def _apply_offset_v2(song_folder: str, dry_run: bool, run_ctx) -> bool:
+    """Offset v2 via sync_apply: report what it decided, True if it wrote."""
+    result = sync_apply.apply(song_folder, dry_run, run_ctx or (None if dry_run else sync_apply.default_run_ctx()))
+    decision = result.get("decision")
+    if dry_run and decision is not None:
+        print(f"  [dry-run] v2 offset {result.get('offset_ms')} conf={result.get('confidence', 0):.2f}: "
+              f"{decision.status} ({decision.reason}) -- not written.")
+    elif result.get("written"):
+        print(f"  Offset v2 written for {Path(song_folder).name} (confidence={result.get('confidence', 0):.2f}).")
+    elif decision is not None:
+        print(f"  Offset v2 not written: {decision.status} ({decision.reason}).")
+    return bool(result.get("written"))
+
+
+def _record_offset(song_folder: str, dry_run: bool, offset_ms: int, confidence: float, status: str) -> None:
+    """Persist an offset attempt to video_meta.json (never in a dry run)."""
+    if not dry_run:
+        save_offset_metadata(song_folder, offset_ms=offset_ms, confidence=confidence, status=status)
+
+
+def _ensure_constant_frame_rate(song_folder: str, video_path: Path, dry_run: bool) -> bool:
+    """Re-encode a variable-frame-rate video to CFR (v1 only). False if that was needed and failed."""
+    if not probe_frame_rate(video_path):
+        return True
+    if dry_run:
+        print(f"  [dry-run] Variable frame rate detected in {video_path.name}; would re-encode to constant frame rate (skipped).")
+        return True
+    print(f"  Variable frame rate detected in {video_path.name}; re-encoding to constant frame rate...")
+    if not reencode_to_cfr(video_path):
+        print(f"  Skipping offset detection: CFR re-encode failed for {video_path.name}")
+        save_offset_metadata(song_folder, offset_ms=0, confidence=0.0, status="error")
         return False
+    print(f"  Re-encoded {video_path.name} to constant frame rate.")
+    return True
 
+
+def _song_length_ms(folder: Path) -> int | None:
+    """song.ini's song_length in ms, or None if missing/unparseable."""
+    ini_path = find_song_ini(folder)
+    fields = read_song_ini_fields(ini_path, ('song_length',)) if ini_path else {}
+    try:
+        return int(fields.get('song_length')) if fields.get('song_length') else None
+    except ValueError:
+        return None
+
+
+def _v1_offset_rejection(song_folder: str, folder: Path, offset_ms: int, confidence: float):
+    """(status, message) if a confident-looking v1 offset still can't be trusted, else None."""
+    #Sanity-check the magnitude before trusting a confident-looking result --
+    #real evidence (2026-07-14): three songs computed offsets of 60-90% of
+    #their own song length, at confidences (3.3-6.2) that otherwise clear the
+    #acceptance threshold. Recomputing from scratch gave byte-identical
+    #results, so this is a deterministic but spurious cross-correlation
+    #match, not noise.
+    song_length_ms = _song_length_ms(folder)
+    if not is_offset_magnitude_plausible(offset_ms, song_length_ms):
+        return "implausible_magnitude", (
+            f"  Skipping offset detection: computed offset {offset_ms}ms is implausibly large "
+            f"relative to song length {song_length_ms}ms (confidence={confidence:.2f}) -- needs manual review"
+        )
+
+    #Real evidence: "2024 Remaster" and "4K Film Restored" videos were both
+    #in this implausible-magnitude set -- a re-edit/remaster is very likely
+    #re-timed from the release the chart's own audio was built against.
+    edition_flag = load_edition_flag(song_folder)
+    if edition_flag:
+        return "edition_mismatch_risk", (
+            f"  Skipping offset detection: downloaded video title suggests a '{edition_flag}' edition "
+            f"-- may not time-align with the chart's audio, needs manual review"
+        )
+    return None
+
+
+def _apply_offset_v1(song_folder: str, dry_run: bool) -> bool:
+    """v1 fallback: CFR re-encode if needed, cross-correlate, guardrails, patch song.ini."""
     folder = Path(song_folder)
     video_path = find_video_file(folder)
     if video_path is None:
@@ -1208,84 +704,44 @@ def apply_audio_offset(song_folder: str, dry_run: bool = False, run_ctx=None) ->
     audio_path = find_song_audio(folder)
     if audio_path is None:
         print(f"  Skipping offset detection: no usable full-mix audio found in {folder.name}")
-        if not dry_run:
-            save_offset_metadata(song_folder, offset_ms=0, confidence=0.0, status="no_reference_audio")
+        _record_offset(song_folder, dry_run, 0, 0.0, "no_reference_audio")
         return False
 
-    if probe_frame_rate(video_path):
-        if dry_run:
-            print(f"  [dry-run] Variable frame rate detected in {video_path.name}; would re-encode to constant frame rate (skipped).")
-        else:
-            print(f"  Variable frame rate detected in {video_path.name}; re-encoding to constant frame rate...")
-            if not reencode_to_cfr(video_path):
-                print(f"  Skipping offset detection: CFR re-encode failed for {video_path.name}")
-                save_offset_metadata(song_folder, offset_ms=0, confidence=0.0, status="error")
-                return False
-            print(f"  Re-encoded {video_path.name} to constant frame rate.")
+    if not _ensure_constant_frame_rate(song_folder, video_path, dry_run):
+        return False
 
     temp_wav = folder / "_offset_temp.wav"
     try:
         if not extract_audio(video_path, temp_wav):
             print(f"  Skipping offset detection: ffmpeg could not extract audio from {video_path.name}")
-            if not dry_run:
-                save_offset_metadata(song_folder, offset_ms=0, confidence=0.0, status="error")
+            _record_offset(song_folder, dry_run, 0, 0.0, "error")
             return False
 
         result = compute_offset(audio_path, temp_wav)
+        offset_ms, confidence = result["offset_ms"], result["confidence_ratio"]
         if result["status"] != "ok":
-            print(f"  Skipping offset detection: {result['status']} (confidence={result['confidence_ratio']:.2f})")
-            if not dry_run:
-                save_offset_metadata(song_folder, offset_ms=result["offset_ms"], confidence=result["confidence_ratio"], status=result["status"])
+            print(f"  Skipping offset detection: {result['status']} (confidence={confidence:.2f})")
+            _record_offset(song_folder, dry_run, offset_ms, confidence, result["status"])
             return False
 
-        offset_ms = result["offset_ms"]
-
-        #Sanity-check the magnitude before trusting a confident-looking result --
-        #real evidence (2026-07-14): three songs computed offsets of 60-90% of
-        #their own song length, at confidences (3.3-6.2) that otherwise clear the
-        #acceptance threshold. Recomputing from scratch gave byte-identical
-        #results, so this is a deterministic but spurious cross-correlation
-        #match, not noise.
-        ini_song_length = read_song_ini_fields(find_song_ini(folder), ('song_length',)) if find_song_ini(folder) else {}
-        song_length_ms = None
-        try:
-            song_length_ms = int(ini_song_length.get('song_length')) if ini_song_length.get('song_length') else None
-        except ValueError:
-            song_length_ms = None
-
-        if not is_offset_magnitude_plausible(offset_ms, song_length_ms):
-            print(
-                f"  Skipping offset detection: computed offset {offset_ms}ms is implausibly large "
-                f"relative to song length {song_length_ms}ms (confidence={result['confidence_ratio']:.2f}) -- needs manual review"
-            )
-            if not dry_run:
-                save_offset_metadata(song_folder, offset_ms=offset_ms, confidence=result["confidence_ratio"], status="implausible_magnitude")
-            return False
-
-        #Real evidence: "2024 Remaster" and "4K Film Restored" videos were both
-        #in this implausible-magnitude set -- a re-edit/remaster is very likely
-        #re-timed from the release the chart's own audio was built against.
-        edition_flag = load_edition_flag(song_folder)
-        if edition_flag:
-            print(
-                f"  Skipping offset detection: downloaded video title suggests a '{edition_flag}' edition "
-                f"-- may not time-align with the chart's audio, needs manual review"
-            )
-            if not dry_run:
-                save_offset_metadata(song_folder, offset_ms=offset_ms, confidence=result["confidence_ratio"], status="edition_mismatch_risk")
+        rejection = _v1_offset_rejection(song_folder, folder, offset_ms, confidence)
+        if rejection is not None:
+            status, message = rejection
+            print(message)
+            _record_offset(song_folder, dry_run, offset_ms, confidence, status)
             return False
 
         if dry_run:
-            print(f"  [dry-run] Would set video_start_time = {offset_ms} (confidence={result['confidence_ratio']:.2f}) -- not written.")
+            print(f"  [dry-run] Would set video_start_time = {offset_ms} (confidence={confidence:.2f}) -- not written.")
             return False
 
         updated_ini = patch_song_ini(song_folder, offset_ms)
-        if updated_ini is not None:
-            print(f"  Detected audio offset {offset_ms}ms (confidence={result['confidence_ratio']:.2f}); updated {updated_ini.name}")
-            save_offset_metadata(song_folder, offset_ms=offset_ms, confidence=result["confidence_ratio"], status="written")
-            return True
-        save_offset_metadata(song_folder, offset_ms=offset_ms, confidence=result["confidence_ratio"], status="error")
-        return False
+        if updated_ini is None:
+            save_offset_metadata(song_folder, offset_ms=offset_ms, confidence=confidence, status="error")
+            return False
+        print(f"  Detected audio offset {offset_ms}ms (confidence={confidence:.2f}); updated {updated_ini.name}")
+        save_offset_metadata(song_folder, offset_ms=offset_ms, confidence=confidence, status="written")
+        return True
     finally:
         temp_wav.unlink(missing_ok=True)
 
@@ -1520,47 +976,49 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def main() -> None:
-    args = parse_args()
+@dataclass
+class RunStats:
+    """Counters for the end-of-run summary (shared by every phase of main())."""
+    total_songs: int = 0
+    downloaded: int = 0
+    skipped: int = 0
 
-    #Falls back to this default (press Enter at the prompt to accept it) unless
-    #--library-path was passed, or the prompt is skipped (non-interactive/non-tty).
-    homeFolder = args.library_path or prompt_library_path(DEFAULT_HOME_FOLDER, interactive=args.interactive)
 
-    # Validate that the home folder exists
-    if not os.path.exists(homeFolder):
-        print(f"ERROR: Home folder does not exist: {homeFolder}")
+SHEET_URL_CONFIDENCE = 95
+
+
+def _require_library_dir(home_folder: str) -> None:
+    """Exit with a message unless home_folder is an existing directory."""
+    if not os.path.exists(home_folder):
+        print(f"ERROR: Home folder does not exist: {home_folder}")
         print("Re-run and enter a valid path, or pass --library-path <path>.")
         input("Press Enter to exit...")
-        exit(1)
+        sys.exit(1)
 
-    if not os.path.isdir(homeFolder):
-        print(f"ERROR: Path is not a directory: {homeFolder}")
+    if not os.path.isdir(home_folder):
+        print(f"ERROR: Path is not a directory: {home_folder}")
         input("Press Enter to exit...")
-        exit(1)
+        sys.exit(1)
 
-    os.chdir(homeFolder)
-    print(os.getcwd())
-    print()
 
-    if args.scan_chart_names:
+def _run_standalone_mode(args: argparse.Namespace, home_folder: str) -> bool:
+    """Run --scan-chart-names / --enrich-metadata if requested. True if one was (main() then stops)."""
+    modes = (
+        ("scan_chart_names", "--scan-chart-names", scan_and_fix_chart_library),
+        ("enrich_metadata", "--enrich-metadata", enrich_song_ini_metadata_library),
+    )
+    for attr, flag, run in modes:
+        if not getattr(args, attr):
+            continue
         if not OFFSET_SUPPORT:
-            print("--scan-chart-names requires the offset-detection dependencies (see the warning above).")
-            return
-        scan_and_fix_chart_library(homeFolder, dry_run=args.dry_run)
-        return
+            print(f"{flag} requires the offset-detection dependencies (see the warning above).")
+        else:
+            run(home_folder, dry_run=args.dry_run)
+        return True
+    return False
 
-    if args.enrich_metadata:
-        if not OFFSET_SUPPORT:
-            print("--enrich-metadata requires the offset-detection dependencies (see the warning above).")
-            return
-        enrich_song_ini_metadata_library(homeFolder, dry_run=args.dry_run)
-        return
 
-    if not args.skip_library_scan:
-        scan_and_fix_video_library(homeFolder)
-
-    # Ask user for confidence threshold
+def _print_confidence_banner() -> None:
     print("=" * 70)
     print("CONFIDENCE VERIFICATION SETTINGS")
     print("=" * 70)
@@ -1574,21 +1032,20 @@ def main() -> None:
     print("  0-49:   Low confidence (weak match, likely wrong video)")
     print()
 
-    default_threshold = args.threshold if args.threshold is not None else 70
-    reset_search_failures()
 
-    # First pass: rate all song folders without downloading.
-    print("Preparing confidence ratings for all song folders...")
-    sheet_rows: list[dict[str, str]] = []
-    total_songs = 0
-    skipped = 0
+def _load_sheet_rows_or_warn() -> list[dict[str, str]]:
+    """The community spreadsheet rows, or [] (with a warning) if it can't be loaded."""
     try:
         sheet_rows = load_sheet_rows()
         print(f"Loaded {len(sheet_rows)} spreadsheet rows for matching.")
+        return sheet_rows
     except Exception as e:
         print(f"Warning: Unable to load spreadsheet: {e}")
+        return []
 
-    # Collect folder entries first (no network calls) so we can sample before rating
+
+def _collect_folder_entries(home_folder: str, stats: RunStats) -> list[dict[str, object]]:
+    """One entry per song folder in the current directory (no network calls). Counts skips in stats."""
     folder_entries: list[dict[str, object]] = []
     for file in sorted(os.listdir()):
         if not os.path.isdir(file):
@@ -1596,157 +1053,376 @@ def main() -> None:
 
         if is_skipped_folder(file):
             print(f"Skipping folder ({'duplicate' if _DUP_FOLDER_RE.search(file) else 'review'}): {file}")
-            skipped += 1
+            stats.skipped += 1
             continue
 
         artist, title = parse_folder_name(file)
-
         if not artist and not title:
             print(f"Skipping folder (couldn't parse name): {file}")
-            skipped += 1
+            stats.skipped += 1
             continue
-
-        if artist and title:
-            query = f"{artist} {title}"
-        else:
-            query = title
-
-        # Defer spreadsheet matching until after sampling and threshold selection
-        sheet_match = None
 
         folder_entries.append({
             'folder': file,
             'artist': artist,
             'title': title,
-            'query': query,
-            'sheet_match': sheet_match,
-            'song_folder': os.path.join(homeFolder, file),
+            'query': f"{artist} {title}" if artist and title else title,
+            # Spreadsheet matching is deferred until after sampling and threshold selection
+            'sheet_match': None,
+            'song_folder': os.path.join(home_folder, file),
         })
+    return folder_entries
 
-    # Population size for sampling
-    population_size = len(folder_entries)
-    total_songs = population_size + skipped
 
-    # Determine sample size (Cochran estimate unless user provided)
-    if args.sample_size and args.sample_size > 0:
-        target_sample_size = min(population_size, args.sample_size)
+def _sheet_best_match(url: str) -> dict[str, object]:
+    return {
+        'url': url,
+        'title': 'Spreadsheet URL',
+        'confidence': SHEET_URL_CONFIDENCE,
+        'reason': 'spreadsheet override',
+    }
+
+
+def _search_candidates(entry: dict[str, object], label: str) -> list[dict[str, object]]:
+    """YouTube candidates for one entry, best first; [] (and a counted failure) if the search errors."""
+    query = entry['query']
+    print(f"{label} YouTube for: {query}")
+    try:
+        return search_youtube_candidates(query, entry['artist'], entry['title'], song_folder=entry['song_folder'])
+    except (KeyboardInterrupt, SystemExit):
+        raise
+    except BaseException as exc:
+        increment_search_failures()
+        print(f"  WARNING: YouTube search failed for '{query}': {exc}")
+        return []
+
+
+def _rate_entry(entry: dict[str, object], label: str) -> dict[str, object]:
+    """Pick the best video for one folder: the spreadsheet URL if there is one, else the top search result."""
+    sheet_match = entry['sheet_match']
+    url = extract_video_url(sheet_match) if sheet_match is not None else None
+    candidates: list[dict[str, object]] = []
+    if url:
+        best_match: dict[str, object] = _sheet_best_match(url)
+        url_source = 'spreadsheet'
     else:
-        target_sample_size = calculate_cochran_sample_size(population_size)
+        url = None
+        url_source = 'search'
+        candidates = _search_candidates(entry, label)
+        best_match = candidates[0] if candidates else {}
+        url = best_match.get('url')
 
-    actual_sample_size = min(population_size, target_sample_size)
+    return {
+        'folder': entry['folder'],
+        'artist': entry['artist'],
+        'title': entry['title'],
+        'query': entry['query'],
+        'sheet_match': sheet_match,
+        'best_match': best_match,
+        'candidates': candidates,
+        'confidence': best_match.get('confidence'),
+        'url': url,
+        'url_source': url_source,
+        'song_folder': entry['song_folder'],
+    }
 
-    sampled_entries = select_random_sample(folder_entries, sample_size=actual_sample_size)
 
-    # Lets the user type a confidence level at any point during sampling instead of
-    # always waiting for the whole sample to finish -- see poll_typed_confidence().
-    allow_typed_confidence = args.interactive and sys.stdin.isatty() and msvcrt is not None
+def _parse_typed_threshold(typed_line: str) -> int | None:
+    """A 0-100 threshold typed during sampling, or None (with a message) if it isn't one."""
+    typed_line = typed_line.strip()
+    if typed_line == "":
+        return None
+    try:
+        value = int(typed_line)
+    except ValueError:
+        print(f"'{typed_line}' isn't a valid number -- ignored, continuing sampling.")
+        return None
+    if 0 <= value <= 100:
+        return value
+    print(f"'{typed_line}' is outside 0-100 -- ignored, continuing sampling.")
+    return None
+
+
+def _rate_sample(sampled_entries: list[dict[str, object]], allow_typed_confidence: bool):
+    """Rate the sampled folders. Returns (rated items, threshold typed during sampling or None).
+
+    Lets the user type a confidence level at any point during sampling instead of
+    always waiting for the whole sample to finish -- see poll_typed_confidence().
+    """
     if allow_typed_confidence:
         print("(You can type a confidence level (0-100) and press Enter at any time during sampling to stop early and use it as the threshold.)")
     typed_buffer = ""
-    entered_threshold: int | None = None
-
-    # Rate only the sampled entries to guide threshold selection
     sampled_items: list[dict[str, object]] = []
     for entry in sampled_entries:
-        file = entry['folder']
-        artist = entry['artist']
-        title = entry['title']
-        query = entry['query']
-        sheet_match = entry['sheet_match']
-        currentSongFileFolder = entry['song_folder']
+        sampled_items.append(_rate_entry(entry, "Sampling search"))
+        if not allow_typed_confidence:
+            continue
+        typed_buffer, typed_line = poll_typed_confidence(typed_buffer)
+        entered = _parse_typed_threshold(typed_line) if typed_line is not None else None
+        if entered is not None:
+            print(f"Confidence level {entered} entered -- ending sampling early.")
+            return sampled_items, entered
+    return sampled_items, None
 
-        url = None
-        candidate_confidence: int | None = None
-        url_source = 'search'
-        candidates: list[dict[str, object]] = []
-        best_match: dict[str, object] = {}
 
-        if sheet_match is not None:
-            url = extract_video_url(sheet_match)
-            if url:
-                candidate_confidence = 95
-                url_source = 'spreadsheet'
-                best_match = {
-                    'url': url,
-                    'title': 'Spreadsheet URL',
-                    'confidence': candidate_confidence,
-                    'reason': 'spreadsheet override',
-                }
-
-        if url is None:
-            print(f"Sampling search YouTube for: {query}")
-            try:
-                candidates = search_youtube_candidates(query, artist, title, song_folder=currentSongFileFolder)
-            except (KeyboardInterrupt, SystemExit):
-                raise
-            except BaseException as exc:
-                increment_search_failures()
-                print(f"  WARNING: YouTube search failed for '{query}': {exc}")
-                candidates = []
-
-            if candidates:
-                best_match = candidates[0]
-                candidate_confidence = best_match['confidence']
-                url = best_match['url']
-
-        sampled_items.append({
-            'folder': file,
-            'artist': artist,
-            'title': title,
-            'query': query,
-            'sheet_match': sheet_match,
-            'best_match': best_match,
-            'candidates': candidates,
-            'confidence': candidate_confidence,
-            'url': url,
-            'url_source': url_source,
-            'song_folder': currentSongFileFolder,
-        })
-
-        if allow_typed_confidence:
-            typed_buffer, typed_line = poll_typed_confidence(typed_buffer)
-            if typed_line is not None:
-                typed_line = typed_line.strip()
-                if typed_line == "":
-                    pass
-                else:
-                    try:
-                        candidate_value = int(typed_line)
-                        if 0 <= candidate_value <= 100:
-                            entered_threshold = candidate_value
-                            print(f"Confidence level {entered_threshold} entered -- ending sampling early.")
-                            break
-                        print(f"'{typed_line}' is outside 0-100 -- ignored, continuing sampling.")
-                    except ValueError:
-                        print(f"'{typed_line}' isn't a valid number -- ignored, continuing sampling.")
-
-    # Show sample statistics and prompt for threshold
-    print_sample_confidence(sampled_items, population_size=population_size, sample_size=actual_sample_size)
-
-    if entered_threshold is not None:
-        confidence_threshold = entered_threshold
-        print(f"Using confidence threshold entered during sampling: {confidence_threshold}")
+def _target_sample_size(args: argparse.Namespace, population_size: int) -> int:
+    """--sample-size if given, else the Cochran estimate; never more than the population."""
+    if args.sample_size and args.sample_size > 0:
+        target = min(population_size, args.sample_size)
     else:
-        confidence_threshold = prompt_confidence_threshold(
-            default=default_threshold,
-            sample_items=None,
-            sample_size=0,
-            interactive=args.interactive,
-        )
+        target = calculate_cochran_sample_size(population_size)
+    return min(population_size, target)
 
-    # Run spreadsheet indexing AFTER sampling and after the user has selected a threshold.
-    # This gives the user a chance to choose threshold before spreadsheet overrides
-    # are applied to downloads.
-    if sheet_rows:
-        for entry in folder_entries:
-            try:
-                match = find_sheet_match(sheet_rows, entry['artist'], entry['title'])
-            except Exception:
-                match = None
-            if match is not None:
-                entry['sheet_match'] = match
-                print(f"Found spreadsheet entry for: {entry['artist']} - {entry['title']}")
-                print(f"  Offset: {match.get('Offset', '')}")
+
+def _choose_threshold(args: argparse.Namespace, entered_threshold: int | None) -> int:
+    if entered_threshold is not None:
+        print(f"Using confidence threshold entered during sampling: {entered_threshold}")
+        return entered_threshold
+    return prompt_confidence_threshold(
+        default=args.threshold if args.threshold is not None else 70,
+        sample_items=None,
+        sample_size=0,
+        interactive=args.interactive,
+    )
+
+
+def _attach_sheet_matches(folder_entries: list[dict[str, object]], sheet_rows: list[dict[str, str]]) -> None:
+    """Find each folder's spreadsheet row. Runs AFTER sampling and threshold selection so the
+    sample statistics used to pick a threshold aren't biased by spreadsheet overrides."""
+    if not sheet_rows:
+        return
+    for entry in folder_entries:
+        try:
+            match = find_sheet_match(sheet_rows, entry['artist'], entry['title'])
+        except Exception:
+            match = None
+        if match is not None:
+            entry['sheet_match'] = match
+            print(f"Found spreadsheet entry for: {entry['artist']} - {entry['title']}")
+            print(f"  Offset: {match.get('Offset', '')}")
+
+
+def _apply_sheet_overrides_to_samples(folder_entries, sample_map) -> None:
+    """Give sampled folders their spreadsheet row, found after they were rated.
+
+    The row's offset then takes priority over measuring, exactly as for unsampled folders
+    (before 2026-12-08 sampled folders never got the row, so their sheet offset was ignored),
+    and a spreadsheet URL takes precedence over the search result already rated.
+    """
+    for entry in folder_entries:
+        sheet_match = entry.get('sheet_match')
+        if not sheet_match or entry['folder'] not in sample_map:
+            continue
+        sampled_entry = sample_map[entry['folder']]
+        sampled_entry['sheet_match'] = sheet_match
+        url = extract_video_url(sheet_match)
+        if url:
+            sampled_entry['url'] = url
+            sampled_entry['confidence'] = SHEET_URL_CONFIDENCE
+            sampled_entry['url_source'] = 'spreadsheet'
+            sampled_entry['best_match'] = _sheet_best_match(url)
+
+
+def _apply_offset(song_folder: str, sheet_match: dict[str, str] | None, dry_run: bool) -> None:
+    """Set the video offset: the spreadsheet's (pre-vetted) value if it has one, else measure it."""
+    if sheet_match is None or not _apply_sheet_offset(song_folder, sheet_match, dry_run):
+        apply_audio_offset(song_folder, dry_run=dry_run)
+
+
+def _apply_sheet_offset(song_folder: str, sheet_match: dict[str, str], dry_run: bool) -> bool:
+    """True if the spreadsheet offset is settled, written, or (dry run) would be written."""
+    if is_offset_settled(song_folder):
+        return True
+    offset = parse_offset(sheet_match.get('Offset'))
+    if offset is None:
+        print("Spreadsheet match found but no numeric offset was available.")
+        return False
+    if dry_run:
+        print(f"[dry-run] Would update song.ini with offset {offset} (spreadsheet) -- not written.")
+        return True
+    updated_ini = patch_song_ini(song_folder, offset)
+    if updated_ini is None:
+        return False
+    print(f"Updated {updated_ini.name} with offset {offset} (spreadsheet)")
+    save_offset_metadata(song_folder, offset_ms=offset, confidence=None, status="written", source="spreadsheet")
+    return True
+
+
+def _download_and_sync(item, url, confidence, title, args, stats: RunStats, blank_line_after_skip: bool) -> None:
+    """Download one chosen video (unless a better one is already there), then set its offset."""
+    folder = item['song_folder']
+    if not os.path.exists(folder):
+        try:
+            os.makedirs(folder, exist_ok=True)
+        except Exception as e:
+            print(f"  ERROR: Cannot access folder {item['folder']}: {e}")
+            stats.skipped += 1
+            return
+
+    existing_video, existing_video_path = has_existing_video(folder)
+    if existing_video:
+        existing_confidence = load_existing_video_confidence(folder)
+        if confidence is None or existing_confidence is None or confidence <= existing_confidence:
+            print(f"  Existing video already present at {existing_video_path.name}; skipping replacement.")
+            stats.skipped += 1
+            if blank_line_after_skip:
+                print()
+            return
+        print(f"  Existing video found with lower confidence ({existing_confidence}); replacing it with a higher-confidence match ({confidence}).")
+
+    if not download_video_if_needed(url, folder, confidence, title=title):
+        stats.skipped += 1
+        if blank_line_after_skip:
+            print()
+        return
+    stats.downloaded += 1
+    print(f"Downloaded video for: {item['folder']}\n")
+    _apply_offset(folder, item['sheet_match'], args.dry_run)
+
+
+def _print_below_threshold(item, confidence_threshold: int) -> None:
+    print(f"  ⚠️  Candidate below threshold ({item['confidence']} < {confidence_threshold})")
+    print(f"  Song: {item['artist']} - {item['title']}" if item['artist'] else f"  Song: {item['title']}")
+    print("  Top candidates:")
+    for i, cand in enumerate(item['candidates'], 1):
+        print(f"    {i}. [{cand['confidence']}%] {cand['title']}")
+    print()
+
+
+def _process_entries(folder_entries, sample_map, confidence_threshold, args, stats: RunStats):
+    """Download every match at or above the threshold now; return the rest for review."""
+    low_confidence_queue: list[dict[str, object]] = []
+    for entry in folder_entries:
+        # Use the sampled result when available so the search isn't run twice
+        item = sample_map.get(entry['folder']) or _rate_entry(entry, "Searching")
+
+        if item['confidence'] is None or item['url'] is None:
+            print(f"Skipping {item['folder']} because no rated video was available.")
+            stats.skipped += 1
+            continue
+
+        print(f"Processing {item['folder']}")
+        if item['confidence'] < confidence_threshold:
+            _print_below_threshold(item, confidence_threshold)
+            low_confidence_queue.append(item)
+            continue
+
+        print(f"  ✓ High confidence - ready to download")
+        print()
+        #best_match is None for spreadsheet-sourced URLs (no search candidate
+        #to pull a title from) -- the edition-marker check simply doesn't
+        #apply in that case, which is a safe/graceful fallback.
+        candidate_title = item['best_match']['title'] if item['best_match'] else None
+        _download_and_sync(item, item['url'], item['confidence'], candidate_title, args, stats,
+                           blank_line_after_skip=False)
+    return low_confidence_queue
+
+
+def _prompt_review_choice(item):
+    """Ask what to download for one low-confidence folder. Returns (url, confidence, title), or None to skip."""
+    while True:
+        user_choice = input("  Download this video? (y=yes, n=skip, 1-3=pick different result, url=enter custom URL): ").strip().lower()
+        if user_choice == 'y':
+            return item['url'], item['confidence'], (item['best_match']['title'] if item['best_match'] else None)
+        if user_choice == 'n':
+            print(f"  Skipping: {item['folder']}")
+            return None
+        if user_choice in ['1', '2', '3']:
+            idx = int(user_choice) - 1
+            if idx < len(item['candidates']):
+                chosen = item['candidates'][idx]
+                print(f"  Using: {chosen['title']}")
+                return chosen['url'], chosen['confidence'], chosen['title']
+            print("  Invalid choice, please try again.")
+        elif user_choice == 'url':
+            custom_url = input("  Enter YouTube URL: ").strip()
+            if 'youtube.com/watch' in custom_url or 'youtu.be/' in custom_url:
+                print(f"  Using custom URL: {custom_url}")
+                return custom_url, 100, None  # no title known for a manually entered URL
+            print("  Invalid YouTube URL, please try again.")
+        else:
+            print("  Invalid choice, please enter y, n, 1-3, or url.")
+
+
+def _review_low_confidence(low_confidence_queue, args, stats: RunStats) -> None:
+    """Ask about each below-threshold match, after all high-confidence downloads are done."""
+    if not low_confidence_queue:
+        return
+    print("=" * 70)
+    print("LOW-CONFIDENCE REVIEW")
+    print("=" * 70)
+    print("Review low-confidence matches after all high-confidence downloads have completed.")
+    print()
+
+    for item in low_confidence_queue:
+        print(f"Song folder: {item['folder']}")
+        print(f"Best candidate: {item['best_match']['title']}")
+        print(f"Confidence: {item['confidence']}/100 ({item['best_match']['reason']})")
+        print(f"URL: {item['url']}")
+        print()
+        choice = _prompt_review_choice(item)
+        if choice is None:
+            stats.skipped += 1
+            print()
+            continue
+        url, confidence, title = choice
+        _download_and_sync(item, url, confidence, title, args, stats, blank_line_after_skip=True)
+
+
+def _print_summary(stats: RunStats) -> None:
+    print()
+    print("=" * 70)
+    print("DOWNLOAD SUMMARY")
+    print("=" * 70)
+    print(f"Total songs processed: {stats.total_songs}")
+    print(f"Videos downloaded: {stats.downloaded}")
+    print(f"Songs skipped: {stats.skipped}")
+    if search_failures:
+        print(f"Search failures encountered: {search_failures}")
+    if stats.total_songs > 0:
+        print(f"Success rate: {(stats.downloaded/stats.total_songs*100):.1f}%")
+    else:
+        print("Success rate: N/A")
+    print("=" * 70)
+
+
+def main() -> None:
+    args = parse_args()
+
+    #Falls back to this default (press Enter at the prompt to accept it) unless
+    #--library-path was passed, or the prompt is skipped (non-interactive/non-tty).
+    homeFolder = args.library_path or prompt_library_path(DEFAULT_HOME_FOLDER, interactive=args.interactive)
+    _require_library_dir(homeFolder)
+
+    os.chdir(homeFolder)
+    print(os.getcwd())
+    print()
+
+    if _run_standalone_mode(args, homeFolder):
+        return
+
+    if not args.skip_library_scan:
+        scan_and_fix_video_library(homeFolder)
+
+    _print_confidence_banner()
+    reset_search_failures()
+
+    # First pass: rate a sample of song folders (without downloading) to guide the threshold.
+    print("Preparing confidence ratings for all song folders...")
+    stats = RunStats()
+    sheet_rows = _load_sheet_rows_or_warn()
+    folder_entries = _collect_folder_entries(homeFolder, stats)
+    population_size = len(folder_entries)
+    stats.total_songs = population_size + stats.skipped
+
+    sample_size = _target_sample_size(args, population_size)
+    sampled_entries = select_random_sample(folder_entries, sample_size=sample_size)
+    allow_typed_confidence = args.interactive and sys.stdin.isatty() and msvcrt is not None
+    sampled_items, entered_threshold = _rate_sample(sampled_entries, allow_typed_confidence)
+
+    print_sample_confidence(sampled_items, population_size=population_size, sample_size=sample_size)
+    confidence_threshold = _choose_threshold(args, entered_threshold)
+    _attach_sheet_matches(folder_entries, sheet_rows)
 
     print(f"\nVideos with confidence >= {confidence_threshold} will download automatically.")
     print(f"Videos with confidence < {confidence_threshold} will require your confirmation after all candidates are rated.")
@@ -1754,273 +1430,12 @@ def main() -> None:
     print("=" * 70)
     print()
 
-    # Stats tracking
-    downloaded = 0
-    low_confidence_queue: list[dict[str, object]] = []
-
-    # Map sampled results so we don't re-run searches for those
     sample_map = {item['folder']: item for item in sampled_items}
-
-    # If any folder has a spreadsheet override, apply it to sampled results so
-    # the spreadsheet URL takes precedence for immediate downloads.
-    for entry in folder_entries:
-        folder_name = entry['folder']
-        sheet_match = entry.get('sheet_match')
-        if not sheet_match:
-            continue
-        url = extract_video_url(sheet_match)
-        if not url:
-            continue
-        if folder_name in sample_map:
-            sampled_entry = sample_map[folder_name]
-            sampled_entry['url'] = url
-            sampled_entry['confidence'] = 95
-            sampled_entry['url_source'] = 'spreadsheet'
-            sampled_entry['best_match'] = {
-                'url': url,
-                'title': 'Spreadsheet URL',
-                'confidence': 95,
-                'reason': 'spreadsheet override',
-            }
+    _apply_sheet_overrides_to_samples(folder_entries, sample_map)
 
     try:
-        for entry in folder_entries:
-            file = entry['folder']
-            artist = entry['artist']
-            title = entry['title']
-            query = entry['query']
-            sheet_match = entry['sheet_match']
-            currentSongFileFolder = entry['song_folder']
-
-            # Use sampled result when available
-            if file in sample_map:
-                item = sample_map[file]
-            else:
-                url = None
-                candidate_confidence: int | None = None
-                url_source = 'search'
-                candidates: list[dict[str, object]] = []
-                best_match: dict[str, object] = {}
-
-                if sheet_match is not None:
-                    url = extract_video_url(sheet_match)
-                    if url:
-                        candidate_confidence = 95
-                        url_source = 'spreadsheet'
-                        best_match = {
-                            'url': url,
-                            'title': 'Spreadsheet URL',
-                            'confidence': candidate_confidence,
-                            'reason': 'spreadsheet override',
-                        }
-
-                if url is None:
-                    print(f"Searching YouTube for: {query}")
-                    try:
-                        candidates = search_youtube_candidates(query, artist, title, song_folder=currentSongFileFolder)
-                    except (KeyboardInterrupt, SystemExit):
-                        raise
-                    except BaseException as exc:
-                        increment_search_failures()
-                        print(f"  WARNING: YouTube search failed for '{query}': {exc}")
-                        candidates = []
-
-                    if candidates:
-                        best_match = candidates[0]
-                        candidate_confidence = best_match['confidence']
-                        url = best_match['url']
-
-                item = {
-                    'folder': file,
-                    'artist': artist,
-                    'title': title,
-                    'query': query,
-                    'sheet_match': sheet_match,
-                    'best_match': best_match,
-                    'candidates': candidates,
-                    'confidence': candidate_confidence,
-                    'url': url,
-                    'url_source': url_source,
-                    'song_folder': currentSongFileFolder,
-                }
-
-            # Immediately act on high-confidence matches
-            if item['confidence'] is None or item['url'] is None:
-                print(f"Skipping {item['folder']} because no rated video was available.")
-                skipped += 1
-                continue
-
-            print(f"Processing {item['folder']}")
-            candidate_confidence = item['confidence']
-            url = item['url']
-            sheet_match = item['sheet_match']
-
-            if candidate_confidence < confidence_threshold:
-                print(f"  ⚠️  Candidate below threshold ({candidate_confidence} < {confidence_threshold})")
-                print(f"  Song: {item['artist']} - {item['title']}" if item['artist'] else f"  Song: {item['title']}")
-                print("  Top candidates:")
-                for i, cand in enumerate(item['candidates'], 1):
-                    print(f"    {i}. [{cand['confidence']}%] {cand['title']}")
-                print()
-                low_confidence_queue.append(item)
-                continue
-
-            print(f"  ✓ High confidence - ready to download")
-            print()
-
-            if not os.path.exists(currentSongFileFolder):
-                try:
-                    os.makedirs(currentSongFileFolder, exist_ok=True)
-                except Exception as e:
-                    print(f"  ERROR: Cannot access folder {item['folder']}: {e}")
-                    skipped += 1
-                    continue
-
-            existing_video, existing_video_path = has_existing_video(currentSongFileFolder)
-            if existing_video:
-                existing_confidence = load_existing_video_confidence(currentSongFileFolder)
-                if candidate_confidence is None or existing_confidence is None or candidate_confidence <= existing_confidence:
-                    print(f"  Existing video already present at {existing_video_path.name}; skipping replacement.")
-                    skipped += 1
-                    continue
-                print(f"  Existing video found with lower confidence ({existing_confidence}); replacing it with a higher-confidence match ({candidate_confidence}).")
-
-            #best_match is None for spreadsheet-sourced URLs (no search candidate
-            #to pull a title from) -- the edition-marker check simply doesn't
-            #apply in that case, which is a safe/graceful fallback.
-            candidate_title = item['best_match']['title'] if item['best_match'] else None
-            if download_video_if_needed(url, currentSongFileFolder, candidate_confidence, title=candidate_title):
-                downloaded += 1
-                print(f"Downloaded video for: {item['folder']}\n")
-            else:
-                skipped += 1
-                continue
-
-            offset_from_sheet = False
-            if sheet_match is not None:
-                if is_offset_settled(currentSongFileFolder):
-                    offset_from_sheet = True
-                else:
-                    offset = parse_offset(sheet_match.get('Offset'))
-                    if offset is not None:
-                        if args.dry_run:
-                            print(f"[dry-run] Would update song.ini with offset {offset} (spreadsheet) -- not written.")
-                            offset_from_sheet = True
-                        else:
-                            updated_ini = patch_song_ini(currentSongFileFolder, offset)
-                            if updated_ini is not None:
-                                print(f"Updated {updated_ini.name} with offset {offset} (spreadsheet)")
-                                save_offset_metadata(currentSongFileFolder, offset_ms=offset, confidence=None, status="written", source="spreadsheet")
-                                offset_from_sheet = True
-                    else:
-                        print("Spreadsheet match found but no numeric offset was available.")
-
-            if not offset_from_sheet:
-                apply_audio_offset(currentSongFileFolder, dry_run=args.dry_run)
-
-        if low_confidence_queue:
-            print("=" * 70)
-            print("LOW-CONFIDENCE REVIEW")
-            print("=" * 70)
-            print("Review low-confidence matches after all high-confidence downloads have completed.")
-            print()
-
-            for item in low_confidence_queue:
-                print(f"Song folder: {item['folder']}")
-                print(f"Best candidate: {item['best_match']['title']}")
-                print(f"Confidence: {item['confidence']}/100 ({item['best_match']['reason']})")
-                print(f"URL: {item['url']}")
-                print()
-                chosen_title = None
-                while True:
-                    user_choice = input("  Download this video? (y=yes, n=skip, 1-3=pick different result, url=enter custom URL): ").strip().lower()
-                    if user_choice == 'y':
-                        chosen_url = item['url']
-                        chosen_confidence = item['confidence']
-                        chosen_title = item['best_match']['title'] if item['best_match'] else None
-                        break
-                    elif user_choice == 'n':
-                        print(f"  Skipping: {item['folder']}")
-                        chosen_url = None
-                        chosen_confidence = None
-                        skipped += 1
-                        break
-                    elif user_choice in ['1', '2', '3']:
-                        idx = int(user_choice) - 1
-                        if idx < len(item['candidates']):
-                            chosen = item['candidates'][idx]
-                            chosen_url = chosen['url']
-                            chosen_confidence = chosen['confidence']
-                            chosen_title = chosen['title']
-                            print(f"  Using: {chosen['title']}")
-                            break
-                        else:
-                            print("  Invalid choice, please try again.")
-                    elif user_choice == 'url':
-                        custom_url = input("  Enter YouTube URL: ").strip()
-                        if 'youtube.com/watch' in custom_url or 'youtu.be/' in custom_url:
-                            chosen_url = custom_url
-                            chosen_confidence = 100
-                            chosen_title = None  # no title known for a manually entered URL
-                            print(f"  Using custom URL: {custom_url}")
-                            break
-                        else:
-                            print("  Invalid YouTube URL, please try again.")
-                    else:
-                        print("  Invalid choice, please enter y, n, 1-3, or url.")
-
-                if not chosen_url:
-                    print()
-                    continue
-
-                if not os.path.exists(item['song_folder']):
-                    try:
-                        os.makedirs(item['song_folder'], exist_ok=True)
-                    except Exception as e:
-                        print(f"  ERROR: Cannot access folder {item['folder']}: {e}")
-                        skipped += 1
-                        continue
-
-                existing_video, existing_video_path = has_existing_video(item['song_folder'])
-                if existing_video:
-                    existing_confidence = load_existing_video_confidence(item['song_folder'])
-                    if chosen_confidence is None or existing_confidence is None or chosen_confidence <= existing_confidence:
-                        print(f"  Existing video already present at {existing_video_path.name}; skipping replacement.")
-                        skipped += 1
-                        print()
-                        continue
-                    print(f"  Existing video found with lower confidence ({existing_confidence}); replacing it with a higher-confidence match ({chosen_confidence}).")
-
-                if download_video_if_needed(chosen_url, item['song_folder'], chosen_confidence, title=chosen_title):
-                    downloaded += 1
-                    print(f"Downloaded video for: {item['folder']}\n")
-                else:
-                    skipped += 1
-                    print()
-                    continue
-
-                offset_from_sheet = False
-                if item['sheet_match'] is not None:
-                    if is_offset_settled(item['song_folder']):
-                        offset_from_sheet = True
-                    else:
-                        offset = parse_offset(item['sheet_match'].get('Offset'))
-                        if offset is not None:
-                            if args.dry_run:
-                                print(f"[dry-run] Would update song.ini with offset {offset} (spreadsheet) -- not written.")
-                                offset_from_sheet = True
-                            else:
-                                updated_ini = patch_song_ini(item['song_folder'], offset)
-                                if updated_ini is not None:
-                                    print(f"Updated {updated_ini.name} with offset {offset} (spreadsheet)")
-                                    save_offset_metadata(item['song_folder'], offset_ms=offset, confidence=None, status="written", source="spreadsheet")
-                                    offset_from_sheet = True
-                        else:
-                            print("Spreadsheet match found but no numeric offset was available.")
-
-                if not offset_from_sheet:
-                    apply_audio_offset(item['song_folder'], dry_run=args.dry_run)
-
+        low_confidence_queue = _process_entries(folder_entries, sample_map, confidence_threshold, args, stats)
+        _review_low_confidence(low_confidence_queue, args, stats)
     except KeyboardInterrupt:
         print("\n\nScript interrupted by user (Ctrl+C)")
         print("Generating partial summary...\n")
@@ -2028,23 +1443,8 @@ def main() -> None:
         print(f"\n\nUnexpected error: {e}")
         print("Generating partial summary...\n")
     finally:
-        # Print summary
-        print()
-        print("=" * 70)
-        print("DOWNLOAD SUMMARY")
-        print("=" * 70)
-        print(f"Total songs processed: {total_songs}")
-        print(f"Videos downloaded: {downloaded}")
-        print(f"Songs skipped: {skipped}")
-        if search_failures:
-            print(f"Search failures encountered: {search_failures}")
-        if total_songs > 0:
-            print(f"Success rate: {(downloaded/total_songs*100):.1f}%")
-        else:
-            print("Success rate: N/A")
-        print("=" * 70)
+        _print_summary(stats)
 
 
 if __name__ == "__main__":
     main()
-	

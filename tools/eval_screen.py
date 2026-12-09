@@ -68,59 +68,90 @@ def pct(a, b):
     return "n/a" if not b else f"{100.0 * a / b:.1f}% ({a}/{b})"
 
 
-def render(results, excluded):
-    L = ["# Wrong-video screen metrics (SPEC C3)", ""]
-    n = len(results)
-    L.append(f"Labelled rows evaluated: {n}. Excluded: "
-             + (", ".join(f"{k}={v}" for k, v in sorted(excluded.items())) or "none") + ".")
-    if not n:
-        return "\n".join(L + ["", "No labelled rows; nothing to evaluate."]) + "\n"
+def _is_right(row):
+    return row["label"].strip() == "right"
+
+
+def _confusion(results):
+    """Counts of verdicts per true class ("right" / "wrong")."""
     cm = defaultdict(Counter)
     for r, res, _ in results:
-        cls = "right" if r["label"].strip() == "right" else "wrong"
-        cm[cls][res.verdict] += 1
-    L += ["", "## Confusion matrix (true class x tier 1-2 verdict)", "",
-          "| true | reject | suspect | pass | total |", "|---|---|---|---|---|"]
+        cm["right" if _is_right(r) else "wrong"][res.verdict] += 1
+    return cm
+
+
+def _confusion_section(cm):
+    L = ["## Confusion matrix (true class x tier 1-2 verdict)", "",
+         "| true | reject | suspect | pass | total |", "|---|---|---|---|---|"]
     for cls in ("right", "wrong"):
         L.append(f"| {cls} | " + " | ".join(str(cm[cls][p]) for p in PRED) + f" | {sum(cm[cls].values())} |")
+    return L
+
+
+def _reject_section(results, cm):
+    """Precision / recall / false-reject rate of the reject verdict, recall by wrong kind, duration tier."""
     tp, fp_n = cm["wrong"]["reject"], cm["right"]["reject"]
     n_wrong, n_right = sum(cm["wrong"].values()), sum(cm["right"].values())
-    L += ["", "## Reject metrics", "",
-          f"- Hard-reject precision (target >= 95%): {pct(tp, tp + fp_n)}",
-          f"- Recall of wrong videos by reject: {pct(tp, n_wrong)}",
-          f"- Recall of wrong videos by reject or suspect: "
-          f"{pct(tp + cm['wrong']['suspect'], n_wrong)}",
-          f"- False-reject rate on right videos (target <= 2%): {pct(fp_n, n_right)}",
-          "", "### Recall by wrong kind", ""]
+    L = ["## Reject metrics", "",
+         f"- Hard-reject precision (target >= 95%): {pct(tp, tp + fp_n)}",
+         f"- Recall of wrong videos by reject: {pct(tp, n_wrong)}",
+         f"- Recall of wrong videos by reject or suspect: "
+         f"{pct(tp + cm['wrong']['suspect'], n_wrong)}",
+         f"- False-reject rate on right videos (target <= 2%): {pct(fp_n, n_right)}",
+         "", "### Recall by wrong kind", ""]
     for kind in sorted(WRONG):
         sub = [x for x in results if x[0]["label"].strip() == kind]
         if sub:
             L.append(f"- {kind}: reject {pct(sum(1 for _, s, _ in sub if s.verdict == 'reject'), len(sub))}")
-    dur = [(r, res) for r, res, _ in results if r["label"].strip() == "right" and res.duration_check]
+    dur = [res for r, res, _ in results if _is_right(r) and res.duration_check]
     L += ["", "### Duration tier on right videos (target false-reject <= 2%)", "",
-          f"- hard duration reject: {pct(sum(1 for _, s in dur if s.duration_check == 'hard'), len(dur))}"]
+          f"- hard duration reject: {pct(sum(1 for s in dur if s.duration_check == 'hard'), len(dur))}"]
+    return L
+
+
+def _reason_section(results):
+    """How often each (number-stripped) reason fired on wrong vs right videos."""
     reasons = defaultdict(lambda: [0, 0])  # key -> [on wrong, on right]
     for r, res, _ in results:
-        i = 1 if r["label"].strip() == "right" else 0
         for k in {reason_key(x) for x in res.reasons}:
-            reasons[k][i] += 1
-    L += ["", "## Per-reason breakdown", "", "| reason | on wrong | on right |", "|---|---|---|"]
-    for k, (w, rt) in sorted(reasons.items(), key=lambda kv: -sum(kv[1])):
+            reasons[k][1 if _is_right(r) else 0] += 1
+    L = ["## Per-reason breakdown", "", "| reason | on wrong | on right |", "|---|---|---|"]
+    for k, (w, rt) in sorted(reasons.items(), key=lambda kv: (-sum(kv[1]), kv[0])):  # ties by name: stable report
         L.append(f"| {k} | {w} | {rt} |")
+    return L
+
+
+def _fingerprint_section(results):
     fps = [(r, fp) for r, _, fp in results if fp]
-    L += ["", "## Tier 3 (fingerprint)", ""]
-    if fps:
-        c = Counter((("right" if r["label"].strip() == "right" else "wrong"), fp.get("verdict")) for r, fp in fps)
-        L += [f"- {k[0]} -> {k[1]}: {v}" for k, v in sorted(c.items())]
-    else:
-        L.append("Skipped: no rows with existing song_audio/video_audio paths.")
-    L += ["", "## False rejects (label right, verdict reject)", ""]
-    bad = [(r, s) for r, s, _ in results if r["label"].strip() == "right" and s.verdict == "reject"]
+    L = ["## Tier 3 (fingerprint)", ""]
+    if not fps:
+        return L + ["Skipped: no rows with existing song_audio/video_audio paths."]
+    c = Counter((("right" if _is_right(r) else "wrong"), fp.get("verdict")) for r, fp in fps)
+    return L + [f"- {k[0]} -> {k[1]}: {v}" for k, v in sorted(c.items())]
+
+
+def _mistakes_section(results):
+    """False rejects (right video rejected) and false accepts (wrong video passed)."""
+    L = ["## False rejects (label right, verdict reject)", ""]
+    bad = [(r, s) for r, s, _ in results if _is_right(r) and s.verdict == "reject"]
     L += [f"- {r.get('row_id')} | {r['title']} | {r['channel']} | {'; '.join(s.reasons)}" for r, s in bad] or ["none"]
     L += ["", "## False accepts (label wrong, verdict pass)", ""]
-    bad = [(r, s) for r, s, _ in results if r["label"].strip() != "right" and s.verdict == "pass"]
+    bad = [(r, s) for r, s, _ in results if not _is_right(r) and s.verdict == "pass"]
     L += [f"- {r.get('row_id')} | {r['label']} | {r['title']} | {r['channel']} | score {s.score}"
           for r, s in bad] or ["none"]
+    return L
+
+
+def render(results, excluded):
+    L = ["# Wrong-video screen metrics (SPEC C3)", ""]
+    L.append(f"Labelled rows evaluated: {len(results)}. Excluded: "
+             + (", ".join(f"{k}={v}" for k, v in sorted(excluded.items())) or "none") + ".")
+    if not results:
+        return "\n".join(L + ["", "No labelled rows; nothing to evaluate."]) + "\n"
+    cm = _confusion(results)
+    for section in (_confusion_section(cm), _reject_section(results, cm), _reason_section(results),
+                    _fingerprint_section(results), _mistakes_section(results)):
+        L += [""] + section
     return "\n".join(L) + "\n"
 
 
