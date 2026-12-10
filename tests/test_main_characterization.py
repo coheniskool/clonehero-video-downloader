@@ -15,6 +15,7 @@ import builtins
 import importlib.util
 import io
 import os
+import re
 import sys
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -50,7 +51,7 @@ FOLDERS = [
 	"Artist M - Low Sheet",      # sheet row; only low when threshold > 95
 	"Some Song [dup1]",          # skipped: duplicate
 	"_needs_review",             # skipped: review dir
-	"- ",                        # skipped: can't parse
+	"2x Bass Pedal",             # skipped: can't parse
 ]
 
 SHEET_ROWS = [
@@ -211,7 +212,12 @@ class Harness:
 		if library is not None:
 			text = text.replace(library, "<PATH>")
 		calls = "\n".join(self.log)
-		return f"exit={exit_code}\n--- stdout ---\n{text}--- calls ---\n{calls}\n"
+		return _posix_paths(f"exit={exit_code}\n--- stdout ---\n{text}--- calls ---\n{calls}\n")
+
+
+def _posix_paths(text):
+	"""Write paths under <LIB>/<PATH> with "/", so one golden file serves Windows and Linux."""
+	return re.sub(r"<(?:LIB|PATH)>[^\n'\"]*", lambda m: re.sub(r"\\+", "/", m[0]), text)
 
 
 def _check(name, transcript):

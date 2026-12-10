@@ -16,7 +16,7 @@ Confidence levels:
 
 Preparing confidence ratings for all song folders...
 Warning: Unable to load spreadsheet: sheet offline
-Skipping folder (couldn't parse name): - 
+Skipping folder (couldn't parse name): 2x Bass Pedal
 Skipping folder (duplicate): Some Song [dup1]
 Skipping folder (review): _needs_review
 Sampling search YouTube for: Artist A Song One
