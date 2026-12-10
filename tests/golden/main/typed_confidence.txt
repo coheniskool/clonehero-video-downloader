@@ -16,7 +16,7 @@ Confidence levels:
 
 Preparing confidence ratings for all song folders...
 Loaded 6 spreadsheet rows for matching.
-Skipping folder (couldn't parse name): - 
+Skipping folder (couldn't parse name): 2x Bass Pedal
 Skipping folder (duplicate): Some Song [dup1]
 Skipping folder (review): _needs_review
 (You can type a confidence level (0-100) and press Enter at any time during sampling to stop early and use it as the threshold.)

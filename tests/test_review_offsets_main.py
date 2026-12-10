@@ -38,7 +38,7 @@ class Harness:
 		log = self.log
 		self.results = tmp_path / "offset-review.csv"
 		if results_exists:
-			self.results.write_text("verdict,old_ms,new_ms,folder\r\nold,1,2,x\r\n", encoding="utf-8")
+			self.results.write_bytes(b"verdict,old_ms,new_ms,folder\r\nold,1,2,x\r\n")  # no newline translation
 		monkeypatch.setattr(ro, "RESULTS", self.results)
 		monkeypatch.setattr(ro, "load_written", lambda names: log.append(f"load_written {names}") or [dict(s) for s in songs])
 
