@@ -36,7 +36,7 @@ See [plan.md](plan.md) for full task descriptions, acceptance criteria, and veri
 
 **Checkpoint 5**: full suite green (65 tests); dry-run touches zero files (verified with a real, non-mocked run); report inspected ✅
 
-- [ ] **Task 12: Real-library validation + in-game playtest (S) — YOURS TO RUN**
+- [x] **Task 12: Real-library validation + in-game playtest (S) — YOURS TO RUN** *(Done 2026-12-10: Aaron reviewed the offsets and confirmed they look good in Clone Hero.)*
   - Run `python CH-VideoScript.py` (or `--dry-run` first to preview) against real songs
   - Load a processed song in Clone Hero, confirm the video syncs
   - **"3 Doors Down - Kryptonite" is no longer a usable test case for this task.** Its dry-run data point (`video_start_time = 816ms` at confidence `2.40`) was computed by correlating against `song_1877.ogg`, but confirmed 2026-07-13 that this song currently produces **no audio at all** in Clone Hero — its folder has zero literal-named audio files, only ambiguous/conflicting ID-suffixed candidates (four guitar files, two competing drum-mixing schemes). See `SPEC-chart-rename.md` for the fix planned for this class of problem. That confidence-`2.40` data point measured the offset math running successfully, not a working in-game sync — pick a different, unambiguous song (e.g. one of the other 4 in `M:\_organized\Test` with clean literal audio filenames) for this playtest instead

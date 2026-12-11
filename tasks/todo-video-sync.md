@@ -8,5 +8,5 @@
 - [~] T7 tool committed; full run not yet queued            - [ ] T8 calibrate (Opus)
 - [~] T14 tool committed                     - [ ] T15 tune screen (Opus)
 - [x] T16 CH-VideoScript integration      - [x] T17 run_library.py
-- [ ] T18 dry run (nightq)                - [ ] T19 apply run (nightq)
-- [ ] T20 morning report
+- [x] T18 dry run (stopped early once resync + screen finished)   - [x] T19 apply run (`apply-20261206`)
+- [x] T20 morning report (`overnight-2026-12-05-REPORT.md`; held offsets and in-game check closed 2026-12-10)
