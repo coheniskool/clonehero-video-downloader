@@ -10,6 +10,7 @@ Apart from `w`, nothing in the library is changed.
 
     .venv\\Scripts\\python tools\\review_offsets.py            # the 8 suggested songs
     .venv\\Scripts\\python tools\\review_offsets.py Strokes    # any written song, by name
+    .venv\\Scripts\\python tools\\review_offsets.py --held     # computed offsets the run did not write
 """
 import argparse
 import csv
@@ -54,6 +55,22 @@ def load_written(names):
         if not hits:
             print(f'No written offset matches {name!r}')
         out.extend(hits)
+    return out
+
+
+def load_held(names):
+    """Offsets the run computed but did not write; `after` is the computed value from video_meta.json."""
+    rows = [json.loads(line) for line in EVENTS.read_text(encoding='utf-8').splitlines() if line.strip()]
+    out = []
+    for r in rows:
+        name = Path(r['folder']).name
+        if not r['status'].startswith('held') or (names and not any(n.lower() in name.lower() for n in names)):
+            continue
+        try:
+            meta = json.loads((Path(r['folder']) / 'video_meta.json').read_text(encoding='utf-8'))
+            out.append({**r, 'after': round(meta['offset_v2']['offset_ms']), 'held': True})
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            print(f'No computed offset for {name}: {e}')
     return out
 
 
@@ -150,6 +167,8 @@ def play(clip, title):
 def parse_args(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument('names', nargs='*')
+    ap.add_argument('--held', action='store_true',
+                    help='review the held (never written) offsets: y writes the shown value, n keeps the old one')
     ap.add_argument('--render-only', action='store_true', help='build every preview, play nothing')
     ap.add_argument('--at', type=float, help='song time in seconds to start the preview')
     ap.add_argument('--part', choices=['guitar', 'drums', 'bass', 'keys'], help='which chart part to show')
@@ -220,8 +239,10 @@ def _key_loop(row, value, saved, old, previews, backups):
     replays = {'r': (lambda v: previews.show(v)), 'g': (lambda v: previews.show(v, game=True)),
                'o': (lambda v: previews.show(old))}
     while True:
+        held = row.get('held', False)
         pending = '' if value == saved else f' [unsaved {value}, saved {saved}]'
-        c = input(f'  {value} ms{pending}  y=good n=bad r=replay g=game o=old '
+        verdicts = 'y=accept+save n=keep old' if held else 'y=good n=bad'
+        c = input(f'  {value} ms{pending}  {verdicts} r=replay g=game o=old '
                   '+/-[ms]=nudge w=save s=skip q=quit: ').strip().lower()
         step = nudge_step(c)
         if step is not None:
@@ -234,6 +255,16 @@ def _key_loop(row, value, saved, old, previews, backups):
         if c == 'w':
             saved = _save(row, value, saved, backups)
             continue
+        if held and c == 'y':
+            if value != saved:
+                saved = _save(row, value, saved, backups)
+            if value == saved:
+                _record_verdict(c, row, saved)
+                return None
+            continue
+        if held and c == 'n':
+            _record_verdict(c, row, value)
+            return None
         if c in ('y', 'n') and value != saved:
             print('  unsaved nudge: press w to save it, or s to drop it')
             continue
@@ -260,13 +291,18 @@ def review_song(index, total, row, args, tmp, backups):
     start = max(wanted, 0.0, -min(saved, old) / 1000)
     print(f"\n[{index}/{total}] {name}\n  before {row['before']}  ->  now {saved}")
     print(f'  {part} chart, preview starts at {start:.1f}s')
+    value = saved
+    if row.get('held'):
+        value = row['after']
+        start = max(start, -value / 1000)
+        print(f'  held: computed {value} is not written yet')
     previews = Previews(row, tmp, index, start, notes, part, name)
     try:
         if args.render_only:
-            print('  rendered', previews.clip(saved).stat().st_size, previews.clip(old).stat().st_size)
+            print('  rendered', previews.clip(value).stat().st_size, previews.clip(old).stat().st_size)
             return None
-        previews.show(saved)
-        return _key_loop(row, saved, saved, old, previews, backups)
+        previews.show(value)
+        return _key_loop(row, value, saved, old, previews, backups)
     except RuntimeError as e:
         print('  FAILED:', e)
         return None
@@ -275,7 +311,7 @@ def review_song(index, total, row, args, tmp, backups):
 def main():
     args = parse_args()
     sys.stdout.reconfigure(encoding='utf-8', errors='replace')
-    songs = load_written(args.names or DEFAULT)
+    songs = load_held(args.names) if args.held else load_written(args.names or DEFAULT)
     backups = Backups(args.backup_root)
     with tempfile.TemporaryDirectory(prefix='ch-review-') as tmp:
         for i, r in enumerate(songs, 1):
